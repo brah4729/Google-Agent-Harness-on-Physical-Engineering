@@ -907,6 +907,92 @@ def test_extract_binary_documents() -> None:
     extract("big.pdf", pdf_big)
     assert time.monotonic() - started < 5.0, "PDF extraction must not hang"
 
+    # A run of escaped parens also backtracked quadratically (40k took ~30 s).
+    parens = b"BT " + b"(\\" * 40000 + b" ET"
+    packed_parens = base64.a85encode(zlib.compress(parens)) + b"~>"
+    pdf_parens = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] >>\nstream\n"
+        + packed_parens
+        + b"\nendstream\nendobj\n"
+    )
+    started = time.monotonic()
+    extract("parens.pdf", pdf_parens)
+    assert time.monotonic() - started < 5.0, "escaped-paren PDF must not backtrack"
+
+    # Inflating a bomb past its cap must drop the payload, not the process.
+    bomb = zlib.compress(b"\0" * (64 * 1024 * 1024), 9)
+    pdf_bomb = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + bomb + b"\nendstream\nendobj\n"
+    )
+    started = time.monotonic()
+    extract("bomb.pdf", pdf_bomb)
+    assert time.monotonic() - started < 8.0, "flate bomb must be capped"
+
+    # A stream must be emitted once; the old pattern also matched `endstream`.
+    assert extract("one.pdf", pdf).count("Hello spec") == 1
+
+    # Real text behind many /Image references is not a scanned PDF.
+    img_body = b"BT (Spec text here) Tj ET " + b"/Image " * 30
+    pdf_img = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n"
+        + zlib.compress(img_body)
+        + b"\nendstream\nendobj\n"
+    )
+    assert "Spec text here" in extract("img.pdf", pdf_img)
+
+    # TJ word gaps become spaces instead of gluing words together.
+    tj = b"BT /F1 12 Tf 72 720 Td [(Hello) -300 (World)] TJ ET"
+    pdf_tj = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n"
+        + zlib.compress(tj)
+        + b"\nendstream\nendobj\n"
+    )
+    assert "Hello World" in extract("tj.pdf", pdf_tj)
+
+    # DOCX entities, headers, and table rows on one line.
+    docx2 = io.BytesIO()
+    with zipfile.ZipFile(docx2, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            "<w:document><w:body><w:tbl><w:tr>"
+            "<w:tc><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:tc>"
+            "<w:tc><w:p><w:r><w:t>Qty</w:t></w:r></w:p></w:tc>"
+            "</w:tr></w:tbl><w:p><w:r><w:t>A&amp;B &lt;3</w:t></w:r></w:p></w:body></w:document>",
+        )
+        archive.writestr(
+            "word/header1.xml", "<w:hdr><w:p><w:r><w:t>Contract 99</w:t></w:r></w:p></w:hdr>"
+        )
+    docx2_text = extract("x2.docx", docx2.getvalue())
+    assert "A&B <3" in docx2_text, docx2_text
+    assert "Contract 99" in docx2_text, docx2_text
+    assert "Item | Qty" in docx2_text, docx2_text
+
+    # XLSX: an empty <c/> must not swallow the next cell's value, and an empty
+    # <si/> still occupies a shared-string index.
+    xlsx2 = io.BytesIO()
+    with zipfile.ZipFile(xlsx2, "w") as archive:
+        archive.writestr(
+            "xl/sharedStrings.xml", "<sst><si><t>FIRST</t></si><si/><si><t>THIRD</t></si></sst>"
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet><sheetData><row r="1">'
+            '<c r="A1" t="s"/><c r="B1"><v>3</v></c>'
+            '<c r="C1" t="s"><v>2</v></c>'
+            "</row></sheetData></worksheet>",
+        )
+    xlsx2_text = extract("x2.xlsx", xlsx2.getvalue())
+    assert "THIRD" in xlsx2_text and "3" in xlsx2_text, xlsx2_text
+
+    # PPTX was advertised but had no extractor.
+    pptx = io.BytesIO()
+    with zipfile.ZipFile(pptx, "w") as archive:
+        archive.writestr(
+            "ppt/slides/slide1.xml",
+            "<p:sld><a:p><a:r><a:t>Slide one title</a:t></a:r></a:p></p:sld>",
+        )
+    assert "Slide one title" in extract("x.pptx", pptx.getvalue())
+
 
 def test_collect_metrics(tmp: Path) -> None:
     """The offline collector scans logs, dedupes, and writes JSON + CSV."""
@@ -1221,6 +1307,147 @@ def test_tool_schemas_mark_only_real_requirements() -> None:
         assert not unknown, f"{name}: required keys not in properties: {unknown}"
 
 
+def test_finish_gate_is_honest() -> None:
+    """The finish gate must not report success it did not verify.
+
+    A gate that inspects nothing and still sets finish_verified is worse than
+    no gate: the telemetry claims the deliverable was checked.
+    """
+    import taskbridge
+
+    class Session:
+        workdir = "/app"
+
+        def __init__(self, result=None, exc=None):
+            self.result = result
+            self.exc = exc
+
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = (command, timeout_sec)
+            if self.exc is not None:
+                raise self.exc
+            return self.result or {"exit_code": 0, "output": "", "timed_out": False}
+
+        async def log(self, message: str) -> None:
+            _ = message
+
+        def time_left(self) -> float:
+            return 3600.0
+
+    def make_ctx() -> harness.Context:
+        return harness.Context(
+            blackboard=Blackboard(task_id="gate"),
+            nogoods=NogoodStore(None),
+            telemetry=Telemetry(task_id="gate"),
+            watchdog=Watchdog(budget_sec=3600),
+        )
+
+    saved = dict(harness.FLAGS)
+    try:
+        for name in harness.FLAGS:
+            harness.FLAGS[name] = True
+
+        # Nothing written and nothing registered is not a verified finish.
+        deficits = asyncio.run(harness._finish_deficits(Session(), make_ctx()))
+        assert any("NO DELIVERABLE" in item for item in deficits), deficits
+
+        # An unreadable or timed-out check must not read as "all fine".
+        ctx = make_ctx()
+        ctx.blackboard.set_deliverable("/app/out.txt", "written")
+        deficits = asyncio.run(
+            harness._finish_deficits(Session(exc=taskbridge.TaskError("bridge down")), ctx)
+        )
+        assert any("COULD NOT VERIFY" in item for item in deficits), deficits
+
+        ctx = make_ctx()
+        ctx.blackboard.set_deliverable("/app/out.txt", "written")
+        deficits = asyncio.run(
+            harness._finish_deficits(
+                Session(result={"exit_code": 124, "output": "", "timed_out": True}), ctx
+            )
+        )
+        assert any("COULD NOT VERIFY" in item for item in deficits), deficits
+
+        # Output that only covers one of two paths leaves the other unverified.
+        ctx = make_ctx()
+        ctx.blackboard.set_deliverable("/app/a.txt", "written")
+        ctx.blackboard.set_deliverable("/app/b.txt", "written")
+        deficits = asyncio.run(
+            harness._finish_deficits(
+                Session(result={"exit_code": 0, "output": "OK\t/app/a.txt\n", "timed_out": False}),
+                ctx,
+            )
+        )
+        assert any("/app/b.txt" in item for item in deficits), deficits
+
+        # A clean check of every path is no deficit.
+        ctx = make_ctx()
+        ctx.blackboard.set_deliverable("/app/a.txt", "written")
+        deficits = asyncio.run(
+            harness._finish_deficits(
+                Session(result={"exit_code": 0, "output": "OK\t/app/a.txt\n", "timed_out": False}),
+                ctx,
+            )
+        )
+        assert deficits == [], deficits
+
+        # Registering a deliverable is bookkeeping, not a write: it must not
+        # suppress the write nudge or appear in the cancel progress message.
+        ctx = make_ctx()
+        session = Session()
+        session.final_message = ""
+        asyncio.run(
+            harness.run_tool(
+                session,
+                {
+                    "name": "blackboard",
+                    "arguments": json.dumps({"action": "deliverable", "key": "/app/ghost.ifc"}),
+                },
+                ctx,
+            )
+        )
+        assert ctx.watchdog.writes == 0, ctx.watchdog.writes
+        assert "ghost" not in session.final_message, session.final_message
+
+        # action=file status=deliverable registers, so the gate can see it.
+        ctx = make_ctx()
+        harness._blackboard_tool(
+            ctx, {"action": "file", "key": "/app/out.ifc", "status": "deliverable"}, Session()
+        )
+        assert "/app/out.ifc" in ctx.blackboard.deliverables, ctx.blackboard.deliverables
+
+        # A mis-registered deliverable can be dropped instead of blocking forever.
+        ctx = make_ctx()
+        ctx.blackboard.set_deliverable("/app/typo.ifc", "written")
+        out = harness._blackboard_tool(ctx, {"action": "drop", "key": "/app/typo.ifc"}, Session())
+        assert "/app/typo.ifc" not in ctx.blackboard.deliverables, out
+    finally:
+        harness.FLAGS.clear()
+        harness.FLAGS.update(saved)
+
+
+def test_heredoc_body_is_not_a_write_target() -> None:
+    """A `>` inside a heredoc body is code, not a shell redirection."""
+    targets = harness._bash_write_targets("python3 - <<'EOF'\nif a > b:\n    pass\nEOF")
+    assert targets == [], targets
+    assert "/app/out.txt" in harness._bash_write_targets("cat > /app/out.txt <<'EOF'\nhi\nEOF")
+
+
+def test_milestone_survives_crowded_alerts() -> None:
+    """A busy turn must not swallow the one-shot milestone reminder."""
+    watchdog = Watchdog(started=0, budget_sec=100)
+    watchdog.initial_write_sec = 0
+    watchdog.initial_write_turns = 0
+    watchdog.turn = 3
+    for index in range(3):
+        watchdog.note_bash(f"c{index}", 1)
+        watchdog.note_bash(f"c{index}", 1)
+        watchdog.read_counts[f"/app/f{index}"] = 3
+    alerts = watchdog.alerts(now=26, time_left=74)
+    assert any("MILESTONE 25%" in alert for alert in alerts), alerts
+    assert not any("MILESTONE 25%" in alert for alert in watchdog.alerts(now=27, time_left=73))
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
@@ -1255,6 +1482,9 @@ def main() -> int:
         test_write_alert_survives_bash_failure_flood()
         test_extract_binary_documents()
         test_tool_schemas_mark_only_real_requirements()
+        test_finish_gate_is_honest()
+        test_heredoc_body_is_not_a_write_target()
+        test_milestone_survives_crowded_alerts()
         asyncio.run(websocket_handshake(tmp))
     print("smoke: all checks passed")
     return 0

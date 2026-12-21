@@ -548,8 +548,10 @@ def _blackboard_tool(ctx: Context, args: dict[str, Any], session: Any | None = N
             note=args.get("note"),
             turn=ctx.turn,
         )
-        if status in ("written", "deliverable"):
-            ctx.watchdog.note_write(path)
+        if status == "deliverable":
+            # `file status=deliverable` used to write only the ledger row, so
+            # the finish gate (which reads `deliverables`) never saw it.
+            board.set_deliverable(path, "written", turn=ctx.turn)
         return json.dumps({path: record.model_dump()}, default=str)
     if action == "clash":
         text = str(args.get("text") or "").strip()
@@ -571,20 +573,28 @@ def _blackboard_tool(ctx: Context, args: dict[str, Any], session: Any | None = N
         if session is not None:
             path = _norm_path(session, path)
         board.set_deliverable(path, str(args.get("status") or "written"), turn=ctx.turn)
-        ctx.watchdog.note_write(path)
+        # Registering a path is bookkeeping, not evidence that the file was
+        # written: the old note_write here let `/app/ghost.ifc` suppress the
+        # write gap nudge and appear in the cancel progress summary.  The
+        # finish gate inspects the path itself.
         return f"deliverable {path}: {board.deliverables[path]}"
     if action == "drop":
         key = str(args.get("key") or "").strip()
         if not key:
             return "error: action=drop requires key"
+        solved = session is not None
+        drop_path = _norm_path(session, key) if solved else key
         removed = board.drop_param(key)
-        if removed is None:
-            return f"error: no parameter named {key}"
+        dropped_deliverable = board.remove_deliverable(drop_path)
+        if removed is None and dropped_deliverable is None:
+            return f"error: no parameter or deliverable named {key}"
         marked: list[str] = []
-        if FLAGS["ENABLE_ATMS"]:
+        if removed is not None and FLAGS["ENABLE_ATMS"]:
             marked = atms.mark_stale(board.params, key)
             ctx.stale_invalidations += len(marked)
         suffix = f"; stale dependents: {', '.join(marked)}" if marked else ""
+        if dropped_deliverable is not None:
+            suffix += f"; removed deliverable {dropped_deliverable}"
         return f"dropped {key}{suffix}"
     if action == "invalidate":
         key = str(args.get("key") or "").strip()
@@ -813,6 +823,20 @@ def _bash_write_targets(command: str) -> list[str]:
     # with quoted spans blanked out, so a `>` inside `python3 -c "a > b"`
     # (a comparison, not a redirection) does not register a phantom file.
     masked = _mask_quoted(command)
+    # Heredoc bodies are code, not redirections: `if a > b:` inside a
+    # `python3 - <<'EOF'` block used to register the phantom file `b:`.  The
+    # delimiter is found on the original (masked text has the quoted name
+    # blanked), then the body is blanked at the same offsets.
+    for match in re.finditer(r"<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?", command):
+        body = re.search(
+            rf"^{re.escape(match.group(1))}\s*$",
+            command[match.end() :],
+            re.MULTILINE,
+        )
+        if body:
+            start = match.end()
+            stop = start + body.start()
+            masked = masked[:start] + " " * (stop - start) + masked[stop:]
     for match in re.finditer(r"(?:^|[;&|()\s])\d?&?>>?\s*([^\s;&|<>()]+)", masked):
         targets.append(match.group(1))
     # Redirection into a quoted path: > "my file.txt"
@@ -909,7 +933,9 @@ def _state_text(ctx: Context, session: Any) -> str:
     ]
     if alerts:
         lines.append("alerts:")
-        lines.extend(f"- {alert}" for alert in alerts)
+        # Cap alerts: a long path in every alert used to push the blackboard,
+        # deliverables and closing tag past the character budget entirely.
+        lines.extend(f"- {_short(alert, 160)}" for alert in alerts[:4])
     if FLAGS["ENABLE_BLACKBOARD"]:
         stale = sorted(key for key, param in board.params.items() if param.stale)
         recent_params = sorted(
@@ -922,16 +948,17 @@ def _state_text(ctx: Context, session: Any) -> str:
             f"clashes={len(board.open_clashes)} deliverables={len(board.deliverables)}"
         )
         if stale:
-            lines.append(f"stale_keys: {', '.join(stale[:12])}")
+            lines.append(f"stale_keys: {', '.join(_short(key, 40) for key in stale[:12])}")
         if recent_params:
             rendered = []
             for key, param in recent_params:
                 unit = f" {param.unit}" if param.unit else ""
-                rendered.append(f"{key}={_short(param.value, 50)}{unit}")
+                rendered.append(f"{_short(key, 40)}={_short(param.value, 50)}{unit}")
             lines.append(f"recent_params: {'; '.join(rendered)}")
         if board.deliverables:
             rendered = [
-                f"{path}({status})" for path, status in list(board.deliverables.items())[:8]
+                f"{_short(path, 80)}({status})"
+                for path, status in list(board.deliverables.items())[:8]
             ]
             lines.append(f"deliverables: {'; '.join(rendered)}")
         if board.open_clashes:
@@ -950,13 +977,13 @@ def _state_text(ctx: Context, session: Any) -> str:
             rendered = []
             for path, record in recent_files:
                 rev = f"@{record.revision}" if record.revision else ""
-                rendered.append(f"{path}({record.status}{rev})")
+                rendered.append(f"{_short(path, 80)}({record.status}{rev})")
             lines.append(f"recent_files: {'; '.join(rendered)}")
         superseded = [
             path for path, record in board.files.items() if record.status == "superseded"
         ][:5]
         if superseded:
-            lines.append(f"superseded_files: {'; '.join(superseded)}")
+            lines.append(f"superseded_files: {'; '.join(_short(path, 80) for path in superseded)}")
         if FLAGS["ENABLE_NOGOODS"]:
             rendered_nogoods = ctx.nogoods.render(limit=3)
             if rendered_nogoods:
@@ -978,10 +1005,16 @@ def _state_text(ctx: Context, session: Any) -> str:
             if FLAGS["ENABLE_BLACKBOARD"]
             else "use the tools for detail"
         )
-        text = (
-            text[: max(0, STATE_MAX_CHARS - 120)].rstrip()
-            + f"\n... [state truncated; {hint}]\n</harness_state>"
+        # Drop middle lines, not the tail: the blackboard counts, deliverables
+        # and the closing tag are the actionable part a weak model needs.
+        head, body, tail = lines[0], lines[1:-2], lines[-2:]
+        keep = max(1, len(body) // 2)
+        dropped = len(body) - keep
+        text = "\n".join(
+            [head, *body[:keep], f"... [{dropped} state lines omitted; {hint}]", *tail]
         )
+        if len(text) > STATE_MAX_CHARS:
+            text = text[: STATE_MAX_CHARS - 40].rstrip() + f"\n... [{hint}]\n</harness_state>"
     ctx.state_chars = max(ctx.state_chars, len(text))
     return text
 
@@ -1131,10 +1164,9 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
             note_progress(ctx, session, path)
             return f"wrote {size} bytes to {path}"
         if name == "blackboard":
-            result = _blackboard_tool(ctx, args, session)
-            if str(args.get("action") or "").lower() == "deliverable":
-                note_progress(ctx, session, _norm_path(session, args.get("key")))
-            return clip(result, ctx)
+            # Registering a deliverable is bookkeeping, not a write: reporting
+            # it in final_message would claim a file exists that may not.
+            return clip(_blackboard_tool(ctx, args, session), ctx)
         if name == "check_value":
             return _gate_tool(ctx, args)
         if name == "mcp_list":
@@ -1335,7 +1367,7 @@ async def _finish_deficits(session: Any, ctx: Context) -> list[str]:
     if stale:
         deficits.append(
             "STALE parameters: "
-            + ", ".join(stale)
+            + ", ".join(stale[:12])
             + ". Recompute and set them from the new source, or drop obsolete entries."
         )
     if board.open_clashes:
@@ -1353,6 +1385,8 @@ async def _finish_deficits(session: Any, ctx: Context) -> list[str]:
             'elif [ ! -s "$p" ]; then printf \'EMPTY\\t%s\\n\' "$p"; '
             "else printf 'OK\\t%s\\n' \"$p\"; fi; done"
         )
+        seen: set[str] = set()
+        unverified = list(paths)
         try:
             result = await session.exec(command)
         except taskbridge.TaskError as exc:
@@ -1364,12 +1398,27 @@ async def _finish_deficits(session: Any, ctx: Context) -> list[str]:
                 label, _, path = line.partition("\t")
                 if not path:
                     continue
+                seen.add(path)
                 if label == "MISSING":
                     deficits.append(f"MISSING deliverable: {path}")
                 elif label == "NOTFILE":
                     deficits.append(f"NOT A REGULAR FILE: {path}")
                 elif label == "EMPTY":
                     deficits.append(f"EMPTY deliverable: {path}")
+        # A path with no verdict line was never actually checked: an exec
+        # failure, a timeout or truncated output must not read as "fine".
+        for path in unverified:
+            if path not in seen:
+                deficits.append(
+                    f"COULD NOT VERIFY: {path} (deliverable check failed or was cut off)"
+                )
+    elif not any(record.writes for record in board.files.values()):
+        # Nothing registered and nothing written: the gate has nothing to
+        # check, but calling that "verified" is a lie. Ask for a deliverable.
+        deficits.append(
+            "NO DELIVERABLE: nothing has been written yet. Write the requested "
+            "output file, then register it with blackboard action=deliverable."
+        )
     return deficits[:8]
 
 
@@ -1521,7 +1570,11 @@ async def _loop(
                         f"finish gate accepted with {len(deficits)} unresolved deficit(s)"
                     )
                 else:
-                    ctx.telemetry.data["finish_verified"] = True
+                    # Only claim verification when the gate actually inspected
+                    # something: with the blackboard off `_finish_deficits`
+                    # returns [] without checking anything.
+                    ctx.telemetry.data["finish_gate_ran"] = bool(FLAGS["ENABLE_BLACKBOARD"])
+                    ctx.telemetry.data["finish_verified"] = bool(FLAGS["ENABLE_BLACKBOARD"])
                 return session.final_message
             if nudges == MAX_NUDGES:
                 return session.final_message
