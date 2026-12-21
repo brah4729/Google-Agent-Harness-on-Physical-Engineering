@@ -979,6 +979,31 @@ async def websocket_handshake(tmp: Path) -> None:
             print(output)
 
 
+def test_gate_never_raises_on_hostile_values() -> None:
+    """Malformed model-supplied values must return a diagnostic, not crash.
+
+    A 1.7B model will happily pass ``"(((((...`` or a 400-digit integer to
+    ``blackboard set``.  The gate used to leak ``tokenize.TokenError`` and
+    ``OverflowError``, which killed the whole task.
+    """
+    for hostile in ("(" * 200, 10**400, "1e400 kPa", "", {"x": 1}, [1, 2], None, True):
+        result = check_value(hostile)
+        assert result.ok is False, f"{hostile!r} should not pass the gate"
+    assert check_value("350 kPa").ok is True
+
+
+def test_bash_write_detection() -> None:
+    """Files written through bash still reach the ledger and the progress note."""
+    assert harness._bash_write_targets("cat > /app/thread.txt <<'EOF'\nhi\nEOF") == [
+        "/app/thread.txt"
+    ]
+    assert harness._bash_write_targets("echo OPEN-1234 > thread.txt") == ["thread.txt"]
+    assert harness._bash_write_targets("ls -la 2>&1") == []
+    assert harness._bash_write_targets("cp a.py /app/solution.py") == ["/app/solution.py"]
+    assert harness._bash_write_targets("echo x | tee -a /app/r.txt") == ["/app/r.txt"]
+    assert harness._bash_write_targets("cat > $OUT <<'EOF'") == []
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
@@ -1006,6 +1031,8 @@ def main() -> int:
         test_blackboard_set_runs_gate(tmp)
         test_mcp_namespace_index(tmp)
         test_collect_metrics(tmp)
+        test_gate_never_raises_on_hostile_values()
+        test_bash_write_detection()
         asyncio.run(websocket_handshake(tmp))
     print("smoke: all checks passed")
     return 0

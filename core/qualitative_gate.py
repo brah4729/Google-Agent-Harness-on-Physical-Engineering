@@ -153,13 +153,11 @@ def check_value(
                 f"{name}: {basis} is above the plausible maximum {high:g}",
             )
         return GateResult(True, normalized, display, str(quantity.units))
-    except (
-        pint.UndefinedUnitError,
-        pint.DimensionalityError,
-        ValueError,
-        TypeError,
-        ZeroDivisionError,
-    ) as exc:
+    except Exception as exc:  # noqa: BLE001 - the gate must never fail a task
+        # Anything pint raises while parsing a hostile or malformed string
+        # (tokenize.TokenError for unbalanced parens, OverflowError for huge
+        # ints, ...) must come back as a plain diagnostic: a gate that crashes
+        # the task on a model-supplied value is worse than a gate that rejects it.
         return GateResult(
             False,
             str(value),

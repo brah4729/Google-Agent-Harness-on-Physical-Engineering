@@ -741,6 +741,49 @@ def _norm_path(session: Any, raw: Any) -> str:
     return posixpath.normpath(posixpath.join(workdir, path))
 
 
+def _bash_write_targets(command: str) -> list[str]:
+    """Return the file paths a shell command visibly writes to.
+
+    A weak model often writes deliverables with ``cat > file``, ``tee``,
+    ``cp`` or a Python heredoc instead of ``write_file``.  Without this the
+    file ledger, the watchdog's write counter and the cancellation progress
+    summary all stay empty even though the task is producing output.
+
+    Only path names are extracted, never command bodies, so this stays within
+    the "no task content in logs" rule.
+    """
+    targets: list[str] = []
+    # Shell redirections: > f, >> f, 2> f, &> f
+    for match in re.finditer(r"(?:^|[;&|()\s])\d?&?>>?\s*([^\s;&|<>()]+)", command):
+        targets.append(match.group(1))
+    # tee [-a] f
+    for match in re.finditer(r"\btee\s+(?:-[a-z]+\s+)*([^\s;&|<>()-]+)", command):
+        targets.append(match.group(1))
+    # cp/mv/install ... dest
+    for match in re.finditer(r"\b(?:cp|mv|install)\b([^;&|]*)$", command, re.MULTILINE):
+        parts = [part for part in match.group(1).split() if not part.startswith("-")]
+        if len(parts) >= 2:
+            targets.append(parts[-1])
+    # Python heredoc/script opening a path for writing
+    for match in re.finditer(
+        r"""open\(\s*[rubfRUBF]*["']([^"']+)["']\s*,\s*[rubfRUBF]*["'][wax]""",
+        command,
+    ):
+        targets.append(match.group(1))
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in targets:
+        path = raw.strip().strip("\"'")
+        # Skip device paths, shell constructs and pure variable expansions.
+        if not path or path.startswith(("/dev/", "&", "$")) or "$" in path:
+            continue
+        if path in seen:
+            continue
+        seen.add(path)
+        out.append(path)
+    return out[:12]
+
+
 def _format_left(seconds: float | None) -> str:
     """Format remaining seconds for the compact state block."""
     if seconds is None:
@@ -964,6 +1007,13 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
             result = await session.exec(args["command"])
             exit_code = int(result.get("exit_code", 0))
             repeat, count = ctx.watchdog.note_bash(str(args["command"]), exit_code)
+            if exit_code == 0:
+                for target in _bash_write_targets(str(args.get("command") or "")):
+                    path = _norm_path(session, target)
+                    ctx.watchdog.note_write(path)
+                    if FLAGS["ENABLE_BLACKBOARD"]:
+                        ctx.blackboard.touch_file(path, write=True, turn=ctx.turn)
+                    note_progress(ctx, session, path)
             if repeat and count == 2:
                 ctx.telemetry.bump("repeat_bash_failures")
                 if FLAGS["ENABLE_NOGOODS"]:
