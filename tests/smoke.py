@@ -1186,6 +1186,41 @@ def test_bash_timeout_is_forwarded_and_clamped() -> None:
     asyncio.run(check())
 
 
+def test_tool_schemas_mark_only_real_requirements() -> None:
+    """A tool schema must not declare an optional argument as required.
+
+    `tool()` defaults `required` to every property, so adding an optional
+    argument silently makes it mandatory.  `bash.timeout` is optional in the
+    handler (defaults to 120 s); a strict provider rejects a call whose
+    arguments omit a property the schema lists as required.
+    """
+
+    class Session:
+        workdir = "/app"
+        mcp_servers: ClassVar[list[dict[str, str]]] = [
+            {"name": "cad", "url": "http://example.invalid/mcp"}
+        ]
+
+    saved = dict(harness.FLAGS)
+    try:
+        for name in harness.FLAGS:
+            harness.FLAGS[name] = True
+        tools = {
+            item["function"]["name"]: item["function"] for item in harness.build_tools(Session())
+        }
+    finally:
+        harness.FLAGS.clear()
+        harness.FLAGS.update(saved)
+
+    schema = tools["bash"]["parameters"]
+    assert schema["required"] == ["command"], schema["required"]
+    assert "timeout" in schema["properties"]
+    for name, function in tools.items():
+        parameters = function["parameters"]
+        unknown = [key for key in parameters["required"] if key not in parameters["properties"]]
+        assert not unknown, f"{name}: required keys not in properties: {unknown}"
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
@@ -1219,6 +1254,7 @@ def main() -> int:
         test_phantom_writes_and_truncated_clashes()
         test_write_alert_survives_bash_failure_flood()
         test_extract_binary_documents()
+        test_tool_schemas_mark_only_real_requirements()
         asyncio.run(websocket_handshake(tmp))
     print("smoke: all checks passed")
     return 0

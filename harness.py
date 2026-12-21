@@ -240,8 +240,18 @@ BASE_TOOLS = [
         "killed after 120 s unless you pass a larger `timeout` (max 600 s); "
         "long builds and IFC/script runs usually need one.",
         {"command": "string", "timeout": "integer"},
+        # `timeout` stays optional: the handler defaults it to 120 s.  Leaving
+        # it out of `required` matters because `tool()` defaults `required` to
+        # every property, and a strict provider rejects a call whose arguments
+        # omit a property the schema lists as required.
+        required=["command"],
     ),
-    tool("read_file", "Read a text file.", {"path": "string"}),
+    tool(
+        "read_file",
+        "Read a text file. PDF, DOCX, XLSX, PPTX and DXF documents are "
+        "converted to text automatically.",
+        {"path": "string"},
+    ),
     tool(
         "write_file",
         "Create or overwrite a file; parent folders are created.",
