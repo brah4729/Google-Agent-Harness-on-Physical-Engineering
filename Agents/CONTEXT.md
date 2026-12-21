@@ -32,6 +32,7 @@ evaluator's task container over the protocol bridge.
 | `core/qualitative_gate.py` | `pint` unit/dimensional check + generous SI order-of-magnitude bounds. Zero model tokens. |
 | `core/nogoods.py` | Append-only, deduplicated deterministic failure store; repeated failing bash commands are recorded without persisting raw command text. |
 | `core/compaction.py` | Token estimator, checkpoint message builder, and role-alternation-safe history compaction. |
+| `core/extract.py` | Stdlib-only text extraction for the binary inputs the dev set ships: PDF (ASCII85/Flate streams, literal and hex strings), DOCX and XLSX (OOXML zip + ElementTree-free regex), DXF (group-code pairs: layer names and TEXT/MTEXT). Scanned PDFs and legacy `.doc`/`.xls` return an explanatory placeholder rather than mojibake. No third-party dependency. |
 | `core/watchdog.py` | Zero-LLM-call counters for repeated bash failures, repeated reads, no-write gaps, and time milestones. |
 | `core/paths.py` | Task-scoped writable state paths under `HARNESS_STATE_DIR` or `$HOME`. |
 | `core/telemetry.py` | Writes `trace_metrics.json` with the AGENTS.md fields plus checkpoint/watchdog/gate counters. |

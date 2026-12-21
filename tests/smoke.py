@@ -814,6 +814,100 @@ def test_mcp_namespace_index(tmp: Path) -> None:
     assert exact["tools"][0]["input_schema"]["type"] == "object"
 
 
+def test_extract_binary_documents() -> None:
+    """PDF/DOCX/XLSX/DXF yield real text; plain text still decodes as UTF-8."""
+    import base64
+    import io
+    import zipfile
+    import zlib
+
+    from core.extract import extract, kind_of
+
+    # A minimal PDF: one Flate+ASCII85 content stream drawing one string.
+    content = b"BT /F1 12 Tf 72 720 Td (Hello spec) Tj ET"
+    packed = base64.a85encode(zlib.compress(content)) + b"~>"
+    pdf = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] /Length "
+        + str(len(packed)).encode()
+        + b" >>\nstream\n"
+        + packed
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    assert kind_of("x.pdf", pdf) == "pdf"
+    assert "Hello spec" in extract("x.pdf", pdf)
+
+    # Hex-encoded string in a TJ array, as the drawing PDFs in the dev set use.
+    hex_content = b"BT [<48656C6C6F>] TJ ET"
+    packed_hex = base64.a85encode(zlib.compress(hex_content)) + b"~>"
+    pdf_hex = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] /Length "
+        + str(len(packed_hex)).encode()
+        + b" >>\nstream\n"
+        + packed_hex
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    assert "Hello" in extract("hex.pdf", pdf_hex)
+
+    # DOCX: paragraph text, tab and table cell separators.
+    docx = io.BytesIO()
+    with zipfile.ZipFile(docx, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>Pump schedule</w:t></w:r>"
+            "<w:tab/><w:r><w:t>Rev A</w:t></w:r></w:p></w:body></w:document>",
+        )
+    docx_bytes = docx.getvalue()
+    assert kind_of("x.docx", docx_bytes) == "docx"
+    docx_text = extract("x.docx", docx_bytes)
+    assert "Pump schedule" in docx_text and "Rev A" in docx_text
+
+    # XLSX: shared strings resolved by index, rows joined.
+    xlsx = io.BytesIO()
+    with zipfile.ZipFile(xlsx, "w") as archive:
+        archive.writestr(
+            "xl/sharedStrings.xml",
+            "<sst><si><t>equipment</t></si><si><t>AHU-1</t></si></sst>",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            "<worksheet><sheetData>"
+            '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+            '<row r="2"><c r="A2"><v>480</v></c></row>'
+            "</sheetData></worksheet>",
+        )
+    xlsx_text = extract("x.xlsx", xlsx.getvalue())
+    assert "equipment | AHU-1" in xlsx_text
+    assert "480" in xlsx_text
+
+    # DXF: layer names plus TEXT values from group-code pairs.
+    dxf = (
+        b"0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\nE-POWER\n1\nPANEL A\n"
+        b"0\nMTEXT\n8\nE-LIGHT\n1\nSEE SHEET E-601\n0\nENDSEC\n0\nEOF\n"
+    )
+    dxf_text = extract("x.dxf", dxf)
+    assert "E-POWER" in dxf_text and "PANEL A" in dxf_text
+    assert "SEE SHEET E-601" in dxf_text
+
+    # Unknown binary formats return "" so the caller keeps the UTF-8 decode.
+    assert extract("x.bin", b"\x00\x01\x02") == ""
+    assert kind_of("notes.txt", b"plain text") == ""
+
+    # A large stream must not backtrack catastrophically (regression: a 93 KB
+    # Flate stream with no text operators once hung the regex for minutes).
+    big = b"BT " + b"q " * 40000 + b"ET"
+    packed_big = base64.a85encode(zlib.compress(big)) + b"~>"
+    pdf_big = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] /Length "
+        + str(len(packed_big)).encode()
+        + b" >>\nstream\n"
+        + packed_big
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    started = time.monotonic()
+    extract("big.pdf", pdf_big)
+    assert time.monotonic() - started < 5.0, "PDF extraction must not hang"
+
+
 def test_collect_metrics(tmp: Path) -> None:
     """The offline collector scans logs, dedupes, and writes JSON + CSV."""
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -1124,6 +1218,7 @@ def main() -> int:
         test_bash_timeout_is_forwarded_and_clamped()
         test_phantom_writes_and_truncated_clashes()
         test_write_alert_survives_bash_failure_flood()
+        test_extract_binary_documents()
         asyncio.run(websocket_handshake(tmp))
     print("smoke: all checks passed")
     return 0

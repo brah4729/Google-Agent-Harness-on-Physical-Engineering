@@ -34,6 +34,7 @@ import taskbridge
 from core import atms
 from core.blackboard import Blackboard
 from core.compaction import checkpoint_message, compact_messages, estimate_tokens
+from core.extract import extract as extract_document
 from core.llm import LLMClient
 from core.nogoods import NogoodStore
 from core.paths import task_state_path
@@ -736,6 +737,22 @@ def clip(text: str, ctx: Context) -> str:
     return f"{text[:half]}\n[... {len(text) - RESULT_CHARS} characters cut ...]\n{text[-half:]}"
 
 
+def extract_text(path: str, data: bytes) -> str | None:
+    """Return extracted document text, or ``None`` to fall back to UTF-8.
+
+    Binary documents (PDF, DOCX, XLSX, DXF, images) decode to mojibake if
+    passed through ``bytes.decode``; this returns real text for them. ``None``
+    means "not a binary document, decode normally".
+    """
+    try:
+        text = extract_document(path, data)
+    except Exception:  # noqa: BLE001 - a malformed file must not fail a read
+        return None
+    if not text:
+        return None
+    return text
+
+
 def _norm_path(session: Any, raw: Any) -> str:
     """Normalize a task path so relative and absolute aliases share a ledger row."""
     path = str(raw or "").strip()
@@ -1086,7 +1103,10 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
                     size=len(data),
                     turn=ctx.turn,
                 )
-            return clip(data.decode("utf-8", "replace"), ctx)
+            text = extract_text(path, data)
+            if text is None:
+                return clip(data.decode("utf-8", "replace"), ctx)
+            return clip(text, ctx)
         if name == "write_file":
             path = _norm_path(session, args["path"])
             size = await session.write_file(args["path"], args["content"])
