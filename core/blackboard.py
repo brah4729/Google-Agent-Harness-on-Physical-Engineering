@@ -104,9 +104,24 @@ class Blackboard(BaseModel):
         self.open_clashes.append(text)
 
     def resolve_clash(self, text: str) -> bool:
-        """Remove a clash; return whether it was present."""
-        if text in self.open_clashes:
-            self.open_clashes.remove(text)
+        """Remove a clash; return whether it was present.
+
+        Exact match first.  ``_finish_deficits`` renders each clash truncated
+        to 200 chars, so a model can only echo back that prefix; accept a
+        unique prefix/substring match rather than trapping it in a loop where
+        the finish gate can never be cleared.
+        """
+        needle = (text or "").strip()
+        if not needle:
+            return False
+        if needle in self.open_clashes:
+            self.open_clashes.remove(needle)
+            return True
+        matches = [
+            clash for clash in self.open_clashes if clash.startswith(needle) or needle in clash
+        ]
+        if len(matches) == 1:
+            self.open_clashes.remove(matches[0])
             return True
         return False
 
@@ -171,7 +186,8 @@ class Blackboard(BaseModel):
         status: str | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Return a compact file ledger, optionally filtered."""
-        needle = (query or "").lower()
+        needle = str(query or "").lower()
+        status = str(status or "") or None
         out: dict[str, dict[str, Any]] = {}
         for path, record in self.files.items():
             if needle and needle not in path.lower():

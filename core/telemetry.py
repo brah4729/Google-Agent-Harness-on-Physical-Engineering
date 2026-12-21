@@ -56,6 +56,7 @@ class Telemetry:
             "repeat_bash_failures": 0,
             "repeated_reads": 0,
             "done_gate_bounces": 0,
+            "bash_timeouts": 0,
             "finish_verified": False,
             "files_tracked": 0,
             "state_chars": 0,

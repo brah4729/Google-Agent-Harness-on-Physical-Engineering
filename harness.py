@@ -34,6 +34,7 @@ import taskbridge
 from core import atms
 from core.blackboard import Blackboard
 from core.compaction import checkpoint_message, compact_messages, estimate_tokens
+from core.extract import extract as extract_document
 from core.llm import LLMClient
 from core.nogoods import NogoodStore
 from core.paths import task_state_path
@@ -235,8 +236,10 @@ def tool(
 BASE_TOOLS = [
     tool(
         "bash",
-        "Run a bash command (120 s limit) and return its exit code and output.",
-        {"command": "string"},
+        "Run a bash command and return its exit code and output. Commands are "
+        "killed after 120 s unless you pass a larger `timeout` (max 600 s); "
+        "long builds and IFC/script runs usually need one.",
+        {"command": "string", "timeout": "integer"},
     ),
     tool("read_file", "Read a text file.", {"path": "string"}),
     tool(
@@ -567,14 +570,18 @@ def _blackboard_tool(ctx: Context, args: dict[str, Any], session: Any | None = N
         removed = board.drop_param(key)
         if removed is None:
             return f"error: no parameter named {key}"
-        marked = atms.mark_stale(board.params, key)
-        ctx.stale_invalidations += len(marked)
+        marked: list[str] = []
+        if FLAGS["ENABLE_ATMS"]:
+            marked = atms.mark_stale(board.params, key)
+            ctx.stale_invalidations += len(marked)
         suffix = f"; stale dependents: {', '.join(marked)}" if marked else ""
         return f"dropped {key}{suffix}"
     if action == "invalidate":
         key = str(args.get("key") or "").strip()
         if not key:
             return "error: action=invalidate requires key"
+        if not FLAGS["ENABLE_ATMS"]:
+            return "no dependents"
         marked = atms.mark_stale(board.params, key)
         ctx.stale_invalidations += len(marked)
         return f"stale: {', '.join(marked)}" if marked else "no dependents"
@@ -730,6 +737,22 @@ def clip(text: str, ctx: Context) -> str:
     return f"{text[:half]}\n[... {len(text) - RESULT_CHARS} characters cut ...]\n{text[-half:]}"
 
 
+def extract_text(path: str, data: bytes) -> str | None:
+    """Return extracted document text, or ``None`` to fall back to UTF-8.
+
+    Binary documents (PDF, DOCX, XLSX, DXF, images) decode to mojibake if
+    passed through ``bytes.decode``; this returns real text for them. ``None``
+    means "not a binary document, decode normally".
+    """
+    try:
+        text = extract_document(path, data)
+    except Exception:  # noqa: BLE001 - a malformed file must not fail a read
+        return None
+    if not text:
+        return None
+    return text
+
+
 def _norm_path(session: Any, raw: Any) -> str:
     """Normalize a task path so relative and absolute aliases share a ledger row."""
     path = str(raw or "").strip()
@@ -739,6 +762,78 @@ def _norm_path(session: Any, raw: Any) -> str:
     if path.startswith("/"):
         return posixpath.normpath(path)
     return posixpath.normpath(posixpath.join(workdir, path))
+
+
+def _mask_quoted(command: str) -> str:
+    """Blank out quoted spans, preserving length and delimiters.
+
+    Lets redirection scanning ignore ``>`` used as a comparison inside quoted
+    code (``python3 -c "a > b"``) while keeping offsets aligned with the
+    original command.
+    """
+    out: list[str] = []
+    quote = ""
+    for char in command:
+        if quote:
+            if char == quote:
+                quote = ""
+                out.append(char)
+            else:
+                out.append(" ")
+            continue
+        if char in "\"'":
+            quote = char
+        out.append(char)
+    return "".join(out)
+
+
+def _bash_write_targets(command: str) -> list[str]:
+    """Return the file paths a shell command visibly writes to.
+
+    A weak model often writes deliverables with ``cat > file``, ``tee``,
+    ``cp`` or a Python heredoc instead of ``write_file``.  Without this the
+    file ledger, the watchdog's write counter and the cancellation progress
+    summary all stay empty even though the task is producing output.
+
+    Only path names are extracted, never command bodies, so this stays within
+    the "no task content in logs" rule.
+    """
+    targets: list[str] = []
+    # Shell redirections: > f, >> f, 2> f, &> f.  Match against the command
+    # with quoted spans blanked out, so a `>` inside `python3 -c "a > b"`
+    # (a comparison, not a redirection) does not register a phantom file.
+    masked = _mask_quoted(command)
+    for match in re.finditer(r"(?:^|[;&|()\s])\d?&?>>?\s*([^\s;&|<>()]+)", masked):
+        targets.append(match.group(1))
+    # Redirection into a quoted path: > "my file.txt"
+    for match in re.finditer(r"\d?&?>>?\s*([\"'])([^\"']+)\1", command):
+        targets.append(match.group(2))
+    # tee [-a] f
+    for match in re.finditer(r"\btee\s+(?:-[a-z]+\s+)*([^\s;&|<>()-]+)", command):
+        targets.append(match.group(1))
+    # cp/mv/install ... dest
+    for match in re.finditer(r"\b(?:cp|mv|install)\b([^;&|]*)$", command, re.MULTILINE):
+        parts = [part for part in match.group(1).split() if not part.startswith("-")]
+        if len(parts) >= 2:
+            targets.append(parts[-1])
+    # Python heredoc/script opening a path for writing
+    for match in re.finditer(
+        r"""open\(\s*[rubfRUBF]*["']([^"']+)["']\s*,\s*[rubfRUBF]*["'][wax]""",
+        command,
+    ):
+        targets.append(match.group(1))
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in targets:
+        path = raw.strip().strip("\"'")
+        # Skip device paths, shell constructs and pure variable expansions.
+        if not path or path.startswith(("/dev/", "&", "$")) or "$" in path:
+            continue
+        if path in seen:
+            continue
+        seen.add(path)
+        out.append(path)
+    return out[:12]
 
 
 def _format_left(seconds: float | None) -> str:
@@ -961,9 +1056,29 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
         return f"error: the arguments are not a JSON object ({exc}); send the call again"
     try:
         if name == "bash":
-            result = await session.exec(args["command"])
+            try:
+                timeout_sec = int(args.get("timeout") or 120)
+            except (TypeError, ValueError):
+                timeout_sec = 120
+            timeout_sec = min(max(1, timeout_sec), 600)
+            result = await session.exec(args["command"], timeout_sec=timeout_sec)
             exit_code = int(result.get("exit_code", 0))
+            if result.get("timed_out"):
+                ctx.telemetry.bump("bash_timeouts")
+                return (
+                    f"timed out after {timeout_sec}s and was killed -- this is a "
+                    "time limit, not a code error. Rerun with a larger timeout "
+                    "(max 600) or start it in the background with nohup ... & "
+                    "and poll its log."
+                )
             repeat, count = ctx.watchdog.note_bash(str(args["command"]), exit_code)
+            if exit_code == 0:
+                for target in _bash_write_targets(str(args.get("command") or "")):
+                    path = _norm_path(session, target)
+                    ctx.watchdog.note_write(path)
+                    if FLAGS["ENABLE_BLACKBOARD"]:
+                        ctx.blackboard.touch_file(path, write=True, turn=ctx.turn)
+                    note_progress(ctx, session, path)
             if repeat and count == 2:
                 ctx.telemetry.bump("repeat_bash_failures")
                 if FLAGS["ENABLE_NOGOODS"]:
@@ -988,7 +1103,10 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
                     size=len(data),
                     turn=ctx.turn,
                 )
-            return clip(data.decode("utf-8", "replace"), ctx)
+            text = extract_text(path, data)
+            if text is None:
+                return clip(data.decode("utf-8", "replace"), ctx)
+            return clip(text, ctx)
         if name == "write_file":
             path = _norm_path(session, args["path"])
             size = await session.write_file(args["path"], args["content"])
@@ -1019,7 +1137,11 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
                 ctx.watchdog.note_write(f"mcp:{tool_name}")
             return result
         return f"error: there is no tool named {name}"
-    except (taskbridge.TaskError, taskbridge.MCPError, KeyError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool error must not kill the task
+        # A malformed model-supplied argument (wrong JSON type, bad encoding)
+        # raises AttributeError/TypeError/OSError, none of which were caught
+        # here, so a single bad call used to propagate out of _loop and end
+        # the whole task. Tool errors are non-fatal by design.
         return f"error: {type(exc).__name__}: {exc}"
 
 

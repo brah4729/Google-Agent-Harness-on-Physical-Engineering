@@ -121,8 +121,8 @@ def test_watchdog_nogood_integration(tmp: Path) -> None:
         async def log(self, message: str) -> None:
             _ = message
 
-        async def exec(self, command: str) -> dict[str, object]:
-            _ = command
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = (command, timeout_sec)
             return {"exit_code": 1, "output": "no", "truncated": False, "timed_out": False}
 
     ctx = harness.Context(
@@ -156,7 +156,8 @@ def test_finish_gate(tmp: Path) -> None:
         async def log(self, message: str) -> None:
             _ = message
 
-        async def exec(self, command: str) -> dict[str, object]:
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = (command, timeout_sec)
             if "/app/final.txt" in self.present:
                 output = "OK\t/app/final.txt\n"
             else:
@@ -813,6 +814,100 @@ def test_mcp_namespace_index(tmp: Path) -> None:
     assert exact["tools"][0]["input_schema"]["type"] == "object"
 
 
+def test_extract_binary_documents() -> None:
+    """PDF/DOCX/XLSX/DXF yield real text; plain text still decodes as UTF-8."""
+    import base64
+    import io
+    import zipfile
+    import zlib
+
+    from core.extract import extract, kind_of
+
+    # A minimal PDF: one Flate+ASCII85 content stream drawing one string.
+    content = b"BT /F1 12 Tf 72 720 Td (Hello spec) Tj ET"
+    packed = base64.a85encode(zlib.compress(content)) + b"~>"
+    pdf = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] /Length "
+        + str(len(packed)).encode()
+        + b" >>\nstream\n"
+        + packed
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    assert kind_of("x.pdf", pdf) == "pdf"
+    assert "Hello spec" in extract("x.pdf", pdf)
+
+    # Hex-encoded string in a TJ array, as the drawing PDFs in the dev set use.
+    hex_content = b"BT [<48656C6C6F>] TJ ET"
+    packed_hex = base64.a85encode(zlib.compress(hex_content)) + b"~>"
+    pdf_hex = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] /Length "
+        + str(len(packed_hex)).encode()
+        + b" >>\nstream\n"
+        + packed_hex
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    assert "Hello" in extract("hex.pdf", pdf_hex)
+
+    # DOCX: paragraph text, tab and table cell separators.
+    docx = io.BytesIO()
+    with zipfile.ZipFile(docx, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>Pump schedule</w:t></w:r>"
+            "<w:tab/><w:r><w:t>Rev A</w:t></w:r></w:p></w:body></w:document>",
+        )
+    docx_bytes = docx.getvalue()
+    assert kind_of("x.docx", docx_bytes) == "docx"
+    docx_text = extract("x.docx", docx_bytes)
+    assert "Pump schedule" in docx_text and "Rev A" in docx_text
+
+    # XLSX: shared strings resolved by index, rows joined.
+    xlsx = io.BytesIO()
+    with zipfile.ZipFile(xlsx, "w") as archive:
+        archive.writestr(
+            "xl/sharedStrings.xml",
+            "<sst><si><t>equipment</t></si><si><t>AHU-1</t></si></sst>",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            "<worksheet><sheetData>"
+            '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+            '<row r="2"><c r="A2"><v>480</v></c></row>'
+            "</sheetData></worksheet>",
+        )
+    xlsx_text = extract("x.xlsx", xlsx.getvalue())
+    assert "equipment | AHU-1" in xlsx_text
+    assert "480" in xlsx_text
+
+    # DXF: layer names plus TEXT values from group-code pairs.
+    dxf = (
+        b"0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\nE-POWER\n1\nPANEL A\n"
+        b"0\nMTEXT\n8\nE-LIGHT\n1\nSEE SHEET E-601\n0\nENDSEC\n0\nEOF\n"
+    )
+    dxf_text = extract("x.dxf", dxf)
+    assert "E-POWER" in dxf_text and "PANEL A" in dxf_text
+    assert "SEE SHEET E-601" in dxf_text
+
+    # Unknown binary formats return "" so the caller keeps the UTF-8 decode.
+    assert extract("x.bin", b"\x00\x01\x02") == ""
+    assert kind_of("notes.txt", b"plain text") == ""
+
+    # A large stream must not backtrack catastrophically (regression: a 93 KB
+    # Flate stream with no text operators once hung the regex for minutes).
+    big = b"BT " + b"q " * 40000 + b"ET"
+    packed_big = base64.a85encode(zlib.compress(big)) + b"~>"
+    pdf_big = (
+        b"%PDF-1.4\n1 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] /Length "
+        + str(len(packed_big)).encode()
+        + b" >>\nstream\n"
+        + packed_big
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    started = time.monotonic()
+    extract("big.pdf", pdf_big)
+    assert time.monotonic() - started < 5.0, "PDF extraction must not hang"
+
+
 def test_collect_metrics(tmp: Path) -> None:
     """The offline collector scans logs, dedupes, and writes JSON + CSV."""
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -979,6 +1074,118 @@ async def websocket_handshake(tmp: Path) -> None:
             print(output)
 
 
+def test_gate_never_raises_on_hostile_values() -> None:
+    """Malformed model-supplied values must return a diagnostic, not crash.
+
+    A 1.7B model will happily pass ``"(((((...`` or a 400-digit integer to
+    ``blackboard set``.  The gate used to leak ``tokenize.TokenError`` and
+    ``OverflowError``, which killed the whole task.
+    """
+    for hostile in ("(" * 200, 10**400, "1e400 kPa", "", {"x": 1}, [1, 2], None, True):
+        result = check_value(hostile)
+        assert result.ok is False, f"{hostile!r} should not pass the gate"
+    assert check_value("350 kPa").ok is True
+
+
+def test_bash_write_detection() -> None:
+    """Files written through bash still reach the ledger and the progress note."""
+    assert harness._bash_write_targets("cat > /app/thread.txt <<'EOF'\nhi\nEOF") == [
+        "/app/thread.txt"
+    ]
+    assert harness._bash_write_targets("echo OPEN-1234 > thread.txt") == ["thread.txt"]
+    assert harness._bash_write_targets("ls -la 2>&1") == []
+    assert harness._bash_write_targets("cp a.py /app/solution.py") == ["/app/solution.py"]
+    assert harness._bash_write_targets("echo x | tee -a /app/r.txt") == ["/app/r.txt"]
+    assert harness._bash_write_targets("cat > $OUT <<'EOF'") == []
+
+
+def test_phantom_writes_and_truncated_clashes() -> None:
+    """Comparisons are not writes; a truncated clash echo still resolves."""
+    # `>` inside quoted code is a comparison, not a redirection.
+    assert harness._bash_write_targets('python3 -c "print(3>2)"') == []
+    assert harness._bash_write_targets('echo "compare a > b"') == []
+    assert harness._bash_write_targets('python3 -c "assert len(x)>0"') == []
+    # Real redirections, including a quoted destination, still land.
+    assert harness._bash_write_targets('echo hi > "my file.txt"') == ["my file.txt"]
+    assert harness._bash_write_targets("echo done >> /app/out.log") == ["/app/out.log"]
+
+    board = Blackboard(task_id="clash")
+    long_clash = "C-" * 111  # 222 chars, so the deficit view truncates it
+    board.open_clashes.append(long_clash)
+    shown = long_clash[:200]
+    assert board.resolve_clash(shown) is True, "a truncated echo must resolve"
+    assert board.open_clashes == []
+    board.open_clashes.append(long_clash)
+    assert board.resolve_clash(long_clash) is True
+    # An ambiguous substring must not silently resolve the wrong clash.
+    board.open_clashes.extend(["pre aaa", "post aaa"])
+    assert board.resolve_clash("aaa") is False
+    assert len(board.open_clashes) == 2
+    assert board.resolve_clash("") is False
+
+
+def test_write_alert_survives_bash_failure_flood() -> None:
+    """Many repeated bash failures must not crowd out the write nudge."""
+    watchdog = Watchdog()
+    watchdog.initial_write_sec = 0
+    watchdog.initial_write_turns = 0
+    watchdog.turn = 5
+    for index in range(7):
+        watchdog.note_bash(f"cmd{index} --long args", 1)
+        watchdog.note_bash(f"cmd{index} --long args", 1)
+    alerts = watchdog.alerts(now=1000.0, time_left=5000)
+    assert any("NO DELIVERABLE" in text for text in alerts), alerts
+    assert sum(1 for text in alerts if "REPEAT BASH" in text) <= 3, alerts
+
+
+def test_bash_timeout_is_forwarded_and_clamped() -> None:
+    """The bash tool forwards `timeout` to the bridge and clamps it to 1..600."""
+
+    class Session:
+        workdir = "/app"
+
+        def __init__(self) -> None:
+            self.calls: list[int] = []
+
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = command
+            self.calls.append(timeout_sec)
+            return {
+                "exit_code": 124,
+                "output": "",
+                "truncated": False,
+                "timed_out": timeout_sec >= 600,
+            }
+
+        async def log(self, message: str) -> None:
+            _ = message
+
+    async def check() -> None:
+        session = Session()
+        ctx = harness.Context(
+            blackboard=Blackboard(task_id="timeout"),
+            nogoods=NogoodStore(None),
+            telemetry=Telemetry(task_id="timeout"),
+        )
+        await harness.run_tool(
+            session, {"name": "bash", "arguments": '{"command": "sleep 999"}'}, ctx
+        )
+        await harness.run_tool(
+            session,
+            {"name": "bash", "arguments": '{"command": "make", "timeout": 600}'},
+            ctx,
+        )
+        await harness.run_tool(
+            session,
+            {"name": "bash", "arguments": '{"command": "make", "timeout": "abc"}'},
+            ctx,
+        )
+        assert session.calls == [120, 600, 120], session.calls
+        assert ctx.telemetry.data["bash_timeouts"] == 1
+
+    asyncio.run(check())
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
@@ -1006,6 +1213,12 @@ def main() -> int:
         test_blackboard_set_runs_gate(tmp)
         test_mcp_namespace_index(tmp)
         test_collect_metrics(tmp)
+        test_gate_never_raises_on_hostile_values()
+        test_bash_write_detection()
+        test_bash_timeout_is_forwarded_and_clamped()
+        test_phantom_writes_and_truncated_clashes()
+        test_write_alert_survives_bash_failure_flood()
+        test_extract_binary_documents()
         asyncio.run(websocket_handshake(tmp))
     print("smoke: all checks passed")
     return 0
