@@ -32,7 +32,7 @@ evaluator's task container over the protocol bridge.
 | `core/qualitative_gate.py` | `pint` unit/dimensional check + generous SI order-of-magnitude bounds. Zero model tokens. |
 | `core/nogoods.py` | Append-only, deduplicated deterministic failure store; repeated failing bash commands are recorded without persisting raw command text. |
 | `core/compaction.py` | Token estimator, checkpoint message builder, and role-alternation-safe history compaction. |
-| `core/extract.py` | Stdlib-only text extraction for the binary inputs the dev set ships: PDF (ASCII85/Flate streams, literal and hex strings), DOCX and XLSX (OOXML zip + ElementTree-free regex), DXF (group-code pairs: layer names and TEXT/MTEXT). Scanned PDFs and legacy `.doc`/`.xls` return an explanatory placeholder rather than mojibake. No third-party dependency. |
+| `core/extract.py` | Stdlib-only text extraction for the binary inputs the dev set ships: PDF (bounded Flate/ASCII85 inflate, linear `Tj`/`TJ`/`'`/`"` scanner, literal/hex/UTF-16BE strings), DOCX (body + headers/footers/footnotes, entity-unescaped), XLSX (shared strings incl. empty `<si/>`, self-closing cells, sheets ordered numerically), PPTX (slides), DXF (group-code pairs: layer names and TEXT/MTEXT, cp1252 fallback). Every inflate and zip read is size-capped so a compression bomb cannot OOM the 4 GB container. Scanned/image-only PDFs return an explanatory placeholder rather than mojibake. No third-party dependency. |
 | `core/watchdog.py` | Zero-LLM-call counters for repeated bash failures, repeated reads, no-write gaps, and time milestones. |
 | `core/paths.py` | Task-scoped writable state paths under `HARNESS_STATE_DIR` or `$HOME`. |
 | `core/telemetry.py` | Writes `trace_metrics.json` with the AGENTS.md fields plus checkpoint/watchdog/gate counters. |
@@ -448,6 +448,48 @@ first.
   in the ledger, bash `timeout` up to 600 s, five subagent-audit fixes, and
   stdlib PDF/DOCX/XLSX/DXF reading. Work lands on `staging` first and reaches
   `prod` through a PR.
+- **PR #1 is merged and `v0.3.0` is published.** `prod` is now `7d8ff84`
+  ("Merge pull request #1 from brah4729/staging"), an ancestor of `staging`.
+  The GitHub Release `v0.3.0` (release id 490828119) was published from the web
+  UI against `prod`; the annotated tag still peels to `ad85457`. The stored
+  `gh` PAT remains invalid (HTTP 401), so API writes still need `gh auth login`;
+  review/tag work was done in the browser.
+- Post-release hardening (2026-12-21, `b4b5b46` → `eddfe72` on `staging`):
+  - `b4b5b46` — `bash.timeout` is optional again in the tool schema (`tool()`
+    defaults `required` to every property; a strict provider rejects a call
+    whose arguments omit a required one). `read_file`'s description says which
+    formats convert.
+  - `eddfe72` — two subagent audits applied. `core/extract.py`: inflate/zip
+    reads capped (a 204 KB Flate stream measured 200 MB), linear PDF string
+    scanner (40k escaped parens took 30 s), `(?<!end)stream` (45% of stream
+    matches were bogus hits inside `endstream`, duplicating text), scanned-PDF
+    gate no longer discards real text (40 of 43 flagged PDFs had text), DOCX
+    entities/headers/table rows, XLSX self-closing cells and `<si/>` indices,
+    PPTX implemented. Corpus: **830/834 PDFs yield text, 10 placeholders, 0
+    empty**; DOCX 179, XLSX 357, DXF 48, PPTX 12. `core/watchdog.py`:
+    milestones rank above failure/read noise and are only marked seen once
+    shown. Finish gate: `_finish_deficits` no longer passes with nothing to
+    check (empty board → `NO DELIVERABLE` deficit; a path with no verdict →
+    `COULD NOT VERIFY`), `file status=deliverable` registers, `drop` removes a
+    registered deliverable, bookkeeping actions no longer call `note_write` or
+    `note_progress`, and `finish_verified`/`finish_gate_ran` are only true when
+    the gate actually ran (`ENABLE_BLACKBOARD` on). New tests:
+    `test_finish_gate_is_honest`, `test_heredoc_body_is_not_a_write_target`,
+    `test_milestone_survives_crowded_alerts`,
+    `test_tool_schemas_mark_only_real_requirements`.
+  - The live local-model run with `ENABLE_BLACKBOARD=1` shows
+    `finish_gate_ran: true, finish_verified: true, files_tracked: 1`,
+    `runtime_sec` 93 s, `failure_tag: ok`.
+  - **Local-model observation**: a 1.7B model calls `bash` with `read_file
+    /app/spec.pdf` as a *shell command* instead of calling the `read_file`
+    tool, so PDF extraction is not reachable by that model unless its prompt
+    says to call the tool name. Do not add a PDF-reading local e2e test that
+    assumes the tool gets used.
+  - Both `tests/e2e_local_model.py` and the (removed) PDF e2e had `serve.py`
+    stdout on an unread `subprocess.PIPE`: once the 64 KB pipe buffer filled,
+    `serve.py` blocked on write and the test waited forever. Both now write to
+    a log file. The flake was `EXIT=124` after 280 s, with only the first
+    three print lines flushed.
 - `origin` is now SSH (`git@github.com:brah4729/Google-Agent-Harness-on-Physical-Engineering.git`);
   the repo was renamed from `...Googles` and GitHub redirects the old URL.
   The `gh` CLI's stored PAT is expired (HTTP 401), so PRs/releases cannot be
