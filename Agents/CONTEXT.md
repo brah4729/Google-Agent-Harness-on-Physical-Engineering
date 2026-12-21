@@ -480,11 +480,20 @@ first.
   - The live local-model run with `ENABLE_BLACKBOARD=1` shows
     `finish_gate_ran: true, finish_verified: true, files_tracked: 1`,
     `runtime_sec` 93 s, `failure_tag: ok`.
-  - **Local-model observation**: a 1.7B model calls `bash` with `read_file
-    /app/spec.pdf` as a *shell command* instead of calling the `read_file`
-    tool, so PDF extraction is not reachable by that model unless its prompt
-    says to call the tool name. Do not add a PDF-reading local e2e test that
-    assumes the tool gets used.
+  - **Local-model observation**: a 1.7B model types `read_file /app/spec.pdf`
+    into **bash** as a shell command instead of calling the `read_file` tool
+    (`command not found`, exit 127), then flails through `cat`/`strings`/
+    `pdftotext`. `8500e38` recovers it: `_bash_tool_misdispatch` sees the
+    command start with a tool name; `read_file <path>` is served from the
+    harness (`extract_text` included, telemetry `bash_tool_misdispatch`),
+    other tool names get a one-line hint, and a path that does not exist still
+    runs as a shell command. The model *does* call the tool when the
+    instruction is plain — `tests/e2e_pdf_read.py` (inline-generated PDF,
+    "Read /app/spec.pdf ... write that section number") passes in 15.7 s:
+    `read_file tool used=True`, `section.txt='26 05 33'`,
+    `failure_tag: ok`. An earlier, convoluted instruction made the same model
+    miss the tool; keep PDF instructions short and literal. `e2e_pdf_read.py`
+    needs a real model and is not part of the 5-suite gate.
   - Both `tests/e2e_local_model.py` and the (removed) PDF e2e had `serve.py`
     stdout on an unread `subprocess.PIPE`: once the 64 KB pipe buffer filled,
     `serve.py` blocked on write and the test waited forever. Both now write to
