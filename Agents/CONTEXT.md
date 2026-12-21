@@ -440,14 +440,20 @@ first.
   end-to-end graded dev task).
 - Local annotated tag `v0.1.0` is still at the pre-hardening scaffold commit
   `6f0e6f3` ("base build is done and memory optimize"); do not move it.
-  `v0.2.0` marks the hardening queue.
-- **Pushes are currently blocked.** `origin` is HTTPS and its
-  `ksshaskpass` helper cannot run non-interactively; the SSH path fails because
-  `~/.ssh/id_ed25519` is passphrase-encrypted (`aes256-ctr`/`bcrypt`) and the
-  agent holds no identities. From an interactive terminal:
-  `ssh-add ~/.ssh/id_ed25519`, then push over
-  `git@github.com:brah4729/Agent-Harness-on-Physical-Engineering-Googles.git`.
-  Local `prod` was ahead of `origin/prod` (`5a38372`) at the time of writing.
+  `v0.2.0` marks the hardening queue; `v0.2.1` (`ca33083`) marks the dev-set
+  docs, local-model e2e test and first graded dev run.
+- **`v0.3.0`** (`ad85457`) is the weak-model hardening release, cut on
+  `staging` and pushed to `origin`. It is 4 commits ahead of `prod` (`ca33083`)
+  and fast-forwards cleanly: qualitative-gate containment, bash-written files
+  in the ledger, bash `timeout` up to 600 s, five subagent-audit fixes, and
+  stdlib PDF/DOCX/XLSX/DXF reading. Work lands on `staging` first and reaches
+  `prod` through a PR.
+- `origin` is now SSH (`git@github.com:brah4729/Google-Agent-Harness-on-Physical-Engineering.git`);
+  the repo was renamed from `...Googles` and GitHub redirects the old URL.
+  The `gh` CLI's stored PAT is expired (HTTP 401), so PRs/releases cannot be
+  created through the API until `gh auth login` is run. Pushes over SSH work
+  because the key is loaded with `ksshaskpass` (see the reload command in
+  `Agents/AGENTS.md`).
 - An accidental repository existed at `/home/e/.git` (zero commits, zero refs,
   3,649 dangling blobs) and broke Harbor with `fatal: bad revision 'HEAD'`
   because task dirs under `~/.cache/plebench` resolved upward to it. It was

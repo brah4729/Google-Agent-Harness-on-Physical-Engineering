@@ -52,6 +52,7 @@ MODEL_NAME = os.environ["MODEL_NAME"]
 │   ├── qualitative_gate.py  # Zero-token `pint` unit/dimensional & physical-bound checks
 │   ├── nogoods.py           # Append-only deterministic failure memory (`nogoods.json`)
 │   ├── compaction.py        # Checkpoint compaction for long-running tasks
+│   ├── extract.py           # Stdlib text extraction for PDF/DOCX/XLSX/DXF inputs
 │   ├── watchdog.py          # Zero-LLM-call progress/failure counters
 │   ├── paths.py             # Task-scoped writable state paths
 │   └── telemetry.py         # Writes `trace_metrics.json` per task
