@@ -121,8 +121,8 @@ def test_watchdog_nogood_integration(tmp: Path) -> None:
         async def log(self, message: str) -> None:
             _ = message
 
-        async def exec(self, command: str) -> dict[str, object]:
-            _ = command
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = (command, timeout_sec)
             return {"exit_code": 1, "output": "no", "truncated": False, "timed_out": False}
 
     ctx = harness.Context(
@@ -156,7 +156,8 @@ def test_finish_gate(tmp: Path) -> None:
         async def log(self, message: str) -> None:
             _ = message
 
-        async def exec(self, command: str) -> dict[str, object]:
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = (command, timeout_sec)
             if "/app/final.txt" in self.present:
                 output = "OK\t/app/final.txt\n"
             else:
@@ -1004,6 +1005,54 @@ def test_bash_write_detection() -> None:
     assert harness._bash_write_targets("cat > $OUT <<'EOF'") == []
 
 
+def test_bash_timeout_is_forwarded_and_clamped() -> None:
+    """The bash tool forwards `timeout` to the bridge and clamps it to 1..600."""
+
+    class Session:
+        workdir = "/app"
+
+        def __init__(self) -> None:
+            self.calls: list[int] = []
+
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = command
+            self.calls.append(timeout_sec)
+            return {
+                "exit_code": 124,
+                "output": "",
+                "truncated": False,
+                "timed_out": timeout_sec >= 600,
+            }
+
+        async def log(self, message: str) -> None:
+            _ = message
+
+    async def check() -> None:
+        session = Session()
+        ctx = harness.Context(
+            blackboard=Blackboard(task_id="timeout"),
+            nogoods=NogoodStore(None),
+            telemetry=Telemetry(task_id="timeout"),
+        )
+        await harness.run_tool(
+            session, {"name": "bash", "arguments": '{"command": "sleep 999"}'}, ctx
+        )
+        await harness.run_tool(
+            session,
+            {"name": "bash", "arguments": '{"command": "make", "timeout": 600}'},
+            ctx,
+        )
+        await harness.run_tool(
+            session,
+            {"name": "bash", "arguments": '{"command": "make", "timeout": "abc"}'},
+            ctx,
+        )
+        assert session.calls == [120, 600, 120], session.calls
+        assert ctx.telemetry.data["bash_timeouts"] == 1
+
+    asyncio.run(check())
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
@@ -1033,6 +1082,7 @@ def main() -> int:
         test_collect_metrics(tmp)
         test_gate_never_raises_on_hostile_values()
         test_bash_write_detection()
+        test_bash_timeout_is_forwarded_and_clamped()
         asyncio.run(websocket_handshake(tmp))
     print("smoke: all checks passed")
     return 0

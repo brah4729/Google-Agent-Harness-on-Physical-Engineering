@@ -235,8 +235,10 @@ def tool(
 BASE_TOOLS = [
     tool(
         "bash",
-        "Run a bash command (120 s limit) and return its exit code and output.",
-        {"command": "string"},
+        "Run a bash command and return its exit code and output. Commands are "
+        "killed after 120 s unless you pass a larger `timeout` (max 600 s); "
+        "long builds and IFC/script runs usually need one.",
+        {"command": "string", "timeout": "integer"},
     ),
     tool("read_file", "Read a text file.", {"path": "string"}),
     tool(
@@ -1004,8 +1006,21 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
         return f"error: the arguments are not a JSON object ({exc}); send the call again"
     try:
         if name == "bash":
-            result = await session.exec(args["command"])
+            try:
+                timeout_sec = int(args.get("timeout") or 120)
+            except (TypeError, ValueError):
+                timeout_sec = 120
+            timeout_sec = min(max(1, timeout_sec), 600)
+            result = await session.exec(args["command"], timeout_sec=timeout_sec)
             exit_code = int(result.get("exit_code", 0))
+            if result.get("timed_out"):
+                ctx.telemetry.bump("bash_timeouts")
+                return (
+                    f"timed out after {timeout_sec}s and was killed -- this is a "
+                    "time limit, not a code error. Rerun with a larger timeout "
+                    "(max 600) or start it in the background with nohup ... & "
+                    "and poll its log."
+                )
             repeat, count = ctx.watchdog.note_bash(str(args["command"]), exit_code)
             if exit_code == 0:
                 for target in _bash_write_targets(str(args.get("command") or "")):
