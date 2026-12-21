@@ -210,6 +210,7 @@ class Context:
     blackboard_path: str = ""
     written: list[str] = field(default_factory=list)
     last_text: str = ""
+    tools: list[dict[str, Any]] = field(default_factory=list)
 
 
 def tool(
@@ -807,6 +808,27 @@ def _mask_quoted(command: str) -> str:
     return "".join(out)
 
 
+def _bash_tool_misdispatch(
+    command: str, tools: list[dict[str, Any]]
+) -> tuple[str, dict[str, Any]] | None:
+    """Detect a tool name typed into bash instead of called as a tool.
+
+    Small local models frequently write ``read_file /app/spec.pdf`` as a shell
+    command, get ``command not found`` (exit 127) and then flail through
+    ``cat``/``strings``/``pdftotext``.  ``read_file <path>`` is unambiguous, so
+    it is rerouted to the real tool; other tool names only get a hint back.
+    """
+    names = {str(item["function"]["name"]) for item in tools}
+    tokens = command.split()
+    if not tokens or tokens[0] not in names:
+        return None
+    name = tokens[0]
+    args = tokens[1:]
+    if name == "read_file" and len(args) == 1:
+        return name, {"path": args[0].strip("'\"")}
+    return name, {}
+
+
 def _bash_write_targets(command: str) -> list[str]:
     """Return the file paths a shell command visibly writes to.
 
@@ -1104,6 +1126,33 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
             except (TypeError, ValueError):
                 timeout_sec = 120
             timeout_sec = min(max(1, timeout_sec), 600)
+            command = str(args["command"])
+            # A small model sometimes types a tool name into bash instead of
+            # calling the tool (`read_file /app/spec.pdf`), which runs as
+            # `command not found` and sends it flailing through cat/pdftotext.
+            misdispatch = _bash_tool_misdispatch(command, ctx.tools)
+            if misdispatch and misdispatch[0] == "read_file" and misdispatch[1].get("path"):
+                target = misdispatch[1]["path"]
+                try:
+                    data = await session.read_file(target)
+                except Exception:  # noqa: BLE001 - not a real file: run the shell
+                    data = None
+                if data is not None:
+                    ctx.telemetry.bump("bash_tool_misdispatch")
+                    text = extract_text(target, data)
+                    body = text if text is not None else data.decode("utf-8", "replace")
+                    return clip(
+                        "note: read_file is a harness tool, not a shell command; "
+                        f"read {target} for you -- call the read_file tool directly "
+                        f"next time.\n{body}",
+                        ctx,
+                    )
+            elif misdispatch and misdispatch[0] != "bash":
+                ctx.telemetry.bump("bash_tool_misdispatch")
+                return (
+                    f"note: {misdispatch[0]} is a harness tool, not a shell command; "
+                    f"call the {misdispatch[0]} tool directly instead of running it in bash."
+                )
             result = await session.exec(args["command"], timeout_sec=timeout_sec)
             exit_code = int(result.get("exit_code", 0))
             if result.get("timed_out"):
@@ -1491,6 +1540,7 @@ async def _loop(
 ) -> str:
     """Run the tool-calling loop until the model answers without tools."""
     tools = build_tools(session)
+    ctx.tools = tools
     nudges, head, waits = 0, "", iter(RETRY_WAITS)
     wrap_up_added = False
     while True:

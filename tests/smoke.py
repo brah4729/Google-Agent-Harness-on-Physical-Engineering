@@ -1272,6 +1272,65 @@ def test_bash_timeout_is_forwarded_and_clamped() -> None:
     asyncio.run(check())
 
 
+def test_bash_tool_name_is_recovered() -> None:
+    """`bash read_file /app/spec.pdf` is rerouted to the real read_file tool.
+
+    A 1.7B local model types the tool name into bash, gets exit 127, then
+    flails through cat/strings/pdftotext.  `read_file <path>` is unambiguous,
+    so the harness serves the file and tells the model to call the tool.
+    """
+
+    class Session:
+        workdir = "/app"
+
+        def __init__(self) -> None:
+            self.execs: list[str] = []
+
+        async def exec(self, command: str, timeout_sec: int = 120) -> dict[str, object]:
+            _ = timeout_sec
+            self.execs.append(command)
+            return {"exit_code": 127, "output": "read_file: command not found", "timed_out": False}
+
+        async def read_file(self, path: str) -> bytes:
+            if path != "/app/spec.pdf":
+                raise FileNotFoundError(path)
+            return b"Project P-4210\n26 05 33 Raceways and Boxes\n"
+
+        async def log(self, message: str) -> None:
+            _ = message
+
+    async def check() -> None:
+        session = Session()
+        ctx = harness.Context(
+            blackboard=Blackboard(task_id="misdispatch"),
+            nogoods=NogoodStore(None),
+            telemetry=Telemetry(task_id="misdispatch"),
+            tools=harness.build_tools(None),
+        )
+        out = await harness.run_tool(
+            session, {"name": "bash", "arguments": '{"command": "read_file /app/spec.pdf"}'}, ctx
+        )
+        assert "26 05 33 Raceways and Boxes" in out, out
+        assert "call the read_file tool" in out, out
+        assert session.execs == [], session.execs
+        assert ctx.telemetry.data["bash_tool_misdispatch"] == 1
+
+        # A path that does not exist still runs as a shell command.
+        out = await harness.run_tool(
+            session, {"name": "bash", "arguments": '{"command": "read_file /app/nope.txt"}'}, ctx
+        )
+        assert "exit code 127" in out, out
+        assert session.execs == ["read_file /app/nope.txt"], session.execs
+
+        # An ordinary command is untouched.
+        await harness.run_tool(
+            session, {"name": "bash", "arguments": '{"command": "ls -la /app"}'}, ctx
+        )
+        assert session.execs[-1] == "ls -la /app", session.execs
+
+    asyncio.run(check())
+
+
 def test_tool_schemas_mark_only_real_requirements() -> None:
     """A tool schema must not declare an optional argument as required.
 
@@ -1482,6 +1541,7 @@ def main() -> int:
         test_write_alert_survives_bash_failure_flood()
         test_extract_binary_documents()
         test_tool_schemas_mark_only_real_requirements()
+        test_bash_tool_name_is_recovered()
         test_finish_gate_is_honest()
         test_heredoc_body_is_not_a_write_target()
         test_milestone_survives_crowded_alerts()
