@@ -1005,6 +1005,45 @@ def test_bash_write_detection() -> None:
     assert harness._bash_write_targets("cat > $OUT <<'EOF'") == []
 
 
+def test_phantom_writes_and_truncated_clashes() -> None:
+    """Comparisons are not writes; a truncated clash echo still resolves."""
+    # `>` inside quoted code is a comparison, not a redirection.
+    assert harness._bash_write_targets('python3 -c "print(3>2)"') == []
+    assert harness._bash_write_targets('echo "compare a > b"') == []
+    assert harness._bash_write_targets('python3 -c "assert len(x)>0"') == []
+    # Real redirections, including a quoted destination, still land.
+    assert harness._bash_write_targets('echo hi > "my file.txt"') == ["my file.txt"]
+    assert harness._bash_write_targets("echo done >> /app/out.log") == ["/app/out.log"]
+
+    board = Blackboard(task_id="clash")
+    long_clash = "C-" * 111  # 222 chars, so the deficit view truncates it
+    board.open_clashes.append(long_clash)
+    shown = long_clash[:200]
+    assert board.resolve_clash(shown) is True, "a truncated echo must resolve"
+    assert board.open_clashes == []
+    board.open_clashes.append(long_clash)
+    assert board.resolve_clash(long_clash) is True
+    # An ambiguous substring must not silently resolve the wrong clash.
+    board.open_clashes.extend(["pre aaa", "post aaa"])
+    assert board.resolve_clash("aaa") is False
+    assert len(board.open_clashes) == 2
+    assert board.resolve_clash("") is False
+
+
+def test_write_alert_survives_bash_failure_flood() -> None:
+    """Many repeated bash failures must not crowd out the write nudge."""
+    watchdog = Watchdog()
+    watchdog.initial_write_sec = 0
+    watchdog.initial_write_turns = 0
+    watchdog.turn = 5
+    for index in range(7):
+        watchdog.note_bash(f"cmd{index} --long args", 1)
+        watchdog.note_bash(f"cmd{index} --long args", 1)
+    alerts = watchdog.alerts(now=1000.0, time_left=5000)
+    assert any("NO DELIVERABLE" in text for text in alerts), alerts
+    assert sum(1 for text in alerts if "REPEAT BASH" in text) <= 3, alerts
+
+
 def test_bash_timeout_is_forwarded_and_clamped() -> None:
     """The bash tool forwards `timeout` to the bridge and clamps it to 1..600."""
 
@@ -1083,6 +1122,8 @@ def main() -> int:
         test_gate_never_raises_on_hostile_values()
         test_bash_write_detection()
         test_bash_timeout_is_forwarded_and_clamped()
+        test_phantom_writes_and_truncated_clashes()
+        test_write_alert_survives_bash_failure_flood()
         asyncio.run(websocket_handshake(tmp))
     print("smoke: all checks passed")
     return 0

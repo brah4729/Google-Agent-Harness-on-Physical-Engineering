@@ -569,14 +569,18 @@ def _blackboard_tool(ctx: Context, args: dict[str, Any], session: Any | None = N
         removed = board.drop_param(key)
         if removed is None:
             return f"error: no parameter named {key}"
-        marked = atms.mark_stale(board.params, key)
-        ctx.stale_invalidations += len(marked)
+        marked: list[str] = []
+        if FLAGS["ENABLE_ATMS"]:
+            marked = atms.mark_stale(board.params, key)
+            ctx.stale_invalidations += len(marked)
         suffix = f"; stale dependents: {', '.join(marked)}" if marked else ""
         return f"dropped {key}{suffix}"
     if action == "invalidate":
         key = str(args.get("key") or "").strip()
         if not key:
             return "error: action=invalidate requires key"
+        if not FLAGS["ENABLE_ATMS"]:
+            return "no dependents"
         marked = atms.mark_stale(board.params, key)
         ctx.stale_invalidations += len(marked)
         return f"stale: {', '.join(marked)}" if marked else "no dependents"
@@ -743,6 +747,29 @@ def _norm_path(session: Any, raw: Any) -> str:
     return posixpath.normpath(posixpath.join(workdir, path))
 
 
+def _mask_quoted(command: str) -> str:
+    """Blank out quoted spans, preserving length and delimiters.
+
+    Lets redirection scanning ignore ``>`` used as a comparison inside quoted
+    code (``python3 -c "a > b"``) while keeping offsets aligned with the
+    original command.
+    """
+    out: list[str] = []
+    quote = ""
+    for char in command:
+        if quote:
+            if char == quote:
+                quote = ""
+                out.append(char)
+            else:
+                out.append(" ")
+            continue
+        if char in "\"'":
+            quote = char
+        out.append(char)
+    return "".join(out)
+
+
 def _bash_write_targets(command: str) -> list[str]:
     """Return the file paths a shell command visibly writes to.
 
@@ -755,9 +782,15 @@ def _bash_write_targets(command: str) -> list[str]:
     the "no task content in logs" rule.
     """
     targets: list[str] = []
-    # Shell redirections: > f, >> f, 2> f, &> f
-    for match in re.finditer(r"(?:^|[;&|()\s])\d?&?>>?\s*([^\s;&|<>()]+)", command):
+    # Shell redirections: > f, >> f, 2> f, &> f.  Match against the command
+    # with quoted spans blanked out, so a `>` inside `python3 -c "a > b"`
+    # (a comparison, not a redirection) does not register a phantom file.
+    masked = _mask_quoted(command)
+    for match in re.finditer(r"(?:^|[;&|()\s])\d?&?>>?\s*([^\s;&|<>()]+)", masked):
         targets.append(match.group(1))
+    # Redirection into a quoted path: > "my file.txt"
+    for match in re.finditer(r"\d?&?>>?\s*([\"'])([^\"']+)\1", command):
+        targets.append(match.group(2))
     # tee [-a] f
     for match in re.finditer(r"\btee\s+(?:-[a-z]+\s+)*([^\s;&|<>()-]+)", command):
         targets.append(match.group(1))
@@ -1084,7 +1117,11 @@ async def run_tool(session: Any, fn: dict[str, Any], ctx: Context) -> str:
                 ctx.watchdog.note_write(f"mcp:{tool_name}")
             return result
         return f"error: there is no tool named {name}"
-    except (taskbridge.TaskError, taskbridge.MCPError, KeyError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool error must not kill the task
+        # A malformed model-supplied argument (wrong JSON type, bad encoding)
+        # raises AttributeError/TypeError/OSError, none of which were caught
+        # here, so a single bad call used to propagate out of _loop and end
+        # the whole task. Tool errors are non-fatal by design.
         return f"error: {type(exc).__name__}: {exc}"
 
 

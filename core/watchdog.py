@@ -111,31 +111,9 @@ class Watchdog:
         elapsed = self.elapsed(current)
         pairs: list[tuple[str, str]] = []
 
-        for command, (count, exit_code) in self.bash_failures.items():
-            if count >= 2:
-                short = " ".join(command.split())[:120]
-                pairs.append(
-                    (
-                        f"bash:{command}",
-                        (
-                            f"REPEAT BASH FAILURE (exit {exit_code}, {count}x): {short} -- "
-                            "do not run it unchanged; inspect the error and change approach."
-                        ),
-                    )
-                )
-
-        for path, count in self.read_counts.items():
-            if count >= 3:
-                pairs.append(
-                    (
-                        f"read:{path}",
-                        (
-                            f"REPEATED READ ({count}x): {path} -- read a specific section "
-                            "instead of loading the whole file again."
-                        ),
-                    )
-                )
-
+        # The "write something now" nudge is the highest-value alert for a weak
+        # model, so it is built first: six repeated bash failures used to fill
+        # the list and push it past the [:6] slice entirely.
         if self.writes == 0 and (
             elapsed >= self.initial_write_sec or self.turn >= self.initial_write_turns
         ):
@@ -161,6 +139,35 @@ class Watchdog:
                         (
                             f"NO WRITE FOR {int(since_sec // 60)} min / {since_turns} turns: "
                             "save the current work to the deliverable path and verify it."
+                        ),
+                    )
+                )
+
+        bash_pairs: list[tuple[str, str]] = []
+        for command, (count, exit_code) in self.bash_failures.items():
+            if count >= 2:
+                short = " ".join(command.split())[:120]
+                bash_pairs.append(
+                    (
+                        f"bash:{command}",
+                        (
+                            f"REPEAT BASH FAILURE (exit {exit_code}, {count}x): {short} -- "
+                            "do not run it unchanged; inspect the error and change approach."
+                        ),
+                    )
+                )
+        # Cap these so they cannot crowd out the milestone alerts that follow
+        # (the write alerts are already above them, in priority order).
+        pairs.extend(bash_pairs[:3])
+
+        for path, count in self.read_counts.items():
+            if count >= 3:
+                pairs.append(
+                    (
+                        f"read:{path}",
+                        (
+                            f"REPEATED READ ({count}x): {path} -- read a specific section "
+                            "instead of loading the whole file again."
                         ),
                     )
                 )
