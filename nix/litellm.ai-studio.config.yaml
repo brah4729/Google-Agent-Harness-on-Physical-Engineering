@@ -1,0 +1,23 @@
+# Local-dev LiteLLM proxy for the PLE harness (Google AI Studio backend).
+# Model ids and keys come from the environment; never commit real keys.
+# Launched via `nix run .#litellm-proxy` or `nix develop`.
+#
+# `router_settings` does not expand `os.environ/` references, so the judge
+# alias is written with @MODEL_NAME@ and rendered by nix/litellm-proxy.sh for
+# this run's LITELLM_MODEL_NAME. eval/run.py asks a MODEL_PROXY_URL judge for
+# `<model>-judge`; the alias serves it from the one deployment above.
+model_list:
+  - model_name: os.environ/LITELLM_MODEL_NAME
+    litellm_params:
+      model: os.environ/LITELLM_UPSTREAM_MODEL
+      api_key: os.environ/GEMINI_API_KEY
+
+router_settings:
+  model_group_alias:
+    "@MODEL_NAME@-judge": "@MODEL_NAME@"
+
+litellm_settings:
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

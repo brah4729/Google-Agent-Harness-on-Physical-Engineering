@@ -59,6 +59,8 @@ MODEL_NAME = os.environ["MODEL_NAME"]
 ├── playbooks/               # Advisory CBR checklists (mechanical, electrical, civil, structural)
 ├── scripts/
 │   └── collect_metrics.py   # Offline stdlib-only TRACE_METRICS -> JSON + CSV rollup
+├── flake.nix / flake.lock   # Pinned Nix dev tooling (local LiteLLM proxy; not used by submission build)
+├── nix/                     # LiteLLM proxy configs, wrapper, env examples, README
 ├── tests/                   # Smoke and fake-model/evaluator end-to-end tests
 │   ├── fake_model_server.py # Deterministic stand-in model for local `kit check` runs
 │   ├── e2e_local_model.py   # Real-LLM end-to-end run against a local Ollama model
