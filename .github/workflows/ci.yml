@@ -1,0 +1,182 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [prod]
+  push:
+    branches: [staging, prod]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  RUFF_VERSION: "0.17.6"
+  UV_VERSION: "0.13.0"
+
+jobs:
+  tests:
+    name: tests (python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      - name: Install runtime deps
+        run: uv sync --locked
+
+      - name: Lockfile matches pyproject
+        run: uv lock --check
+
+      - name: Lint
+        run: uvx ruff@${{ env.RUFF_VERSION }} check .
+
+      - name: Format
+        run: uvx ruff@${{ env.RUFF_VERSION }} format --check .
+
+      - name: Byte-compile
+        run: uv run python -m compileall -q core harness.py serve.py tests
+
+      # The offline suite spins up its own fake model / MCP / WebSocket servers
+      # on 127.0.0.1 and needs no credentials. tests/e2e_local_model.py and
+      # tests/e2e_pdf_read.py need a local Ollama daemon with a tool-capable
+      # model, so they stay out of CI.
+      - name: Offline suite
+        run: |
+          set -euo pipefail
+          for t in smoke e2e_fake_model e2e_mcp e2e_safeguards e2e_checkpoint; do
+            echo "::group::tests/${t}.py"
+            uv run python "tests/${t}.py"
+            echo "::endgroup::"
+          done
+
+  hygiene:
+    name: repo hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+
+      - name: No real env files are tracked
+        run: |
+          set -euo pipefail
+          fail=0
+          for pattern in '(^|/)\.env($|\.)' 'nix/.*\.env($|\.)'; do
+            tracked=$(git ls-files | grep -E "$pattern" | grep -vE '\.example$' || true)
+            if [ -n "$tracked" ]; then
+              echo "::error::real env files must never be tracked:"
+              echo "$tracked"
+              fail=1
+            fi
+          done
+          [ "$fail" -eq 0 ] && echo "only *.env.example templates are tracked"
+          exit "$fail"
+
+      - name: Ignore matrix
+        run: |
+          set -euo pipefail
+          fail=0
+          for p in .env .env.local nix/litellm.env nix/kit-local.env; do
+            if git check-ignore -q "$p"; then
+              echo "ignored:   $p"
+            else
+              echo "::error::$p must be ignored"
+              fail=1
+            fi
+          done
+          for p in .env.example .env.local.example nix/litellm.env.example nix/kit-local.env.example; do
+            if git check-ignore -q "$p"; then
+              echo "::error::$p must be trackable (check the ! negations)"
+              fail=1
+            else
+              echo "trackable: $p"
+            fi
+          done
+          exit "$fail"
+
+      - name: .env.example parses and yields the documented defaults
+        run: |
+          set -euo pipefail
+          bash -n .env.example
+          (
+            set -a
+            . ./.env.example
+            set +a
+            [ "${MODEL_NAME:-}" = local-dev ]
+            [ "${PORT:-}" = 8765 ]
+            [ "${LOG_LEVEL:-}" = info ]
+            [ -z "${MODEL_API_KEY:-}" ]
+            [ -z "${MODEL_BASE_URL:-}" ]
+          )
+          echo ".env.example ok"
+
+      - name: No key-shaped strings in tracked files
+        run: |
+          set -euo pipefail
+          if git grep -nIE 'AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' -- .; then
+            echo "::error::key-shaped string found in tracked files"
+            exit 1
+          fi
+          echo "no key-shaped strings"
+
+      - name: submission.yaml is a valid manifest
+        run: |
+          set -euo pipefail
+          uv run --no-project --python "${PYTHON_VERSION}" --with pyyaml python - <<'PY'
+          import re
+          import sys
+
+          import yaml
+
+          with open("submission.yaml", encoding="utf-8") as fh:
+              manifest = yaml.safe_load(fh)
+
+          missing = [k for k in ("name", "model_api", "install", "serve") if not manifest.get(k)]
+          if missing:
+              sys.exit(f"submission.yaml is missing: {missing}")
+
+          name = str(manifest["name"])
+          if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,38}", name):
+              sys.exit(f"invalid name (2-39 chars of a-z 0-9 -, must start alnum): {name!r}")
+
+          api = str(manifest["model_api"])
+          if "/" not in api:
+              sys.exit(f"model_api must be <provider>/<model>: {api!r}")
+
+          print(f"submission.yaml ok: name={name} model_api={api}")
+          PY
+
+  nix:
+    name: nix tooling (non-blocking)
+    runs-on: ubuntu-latest
+    # flake.nix + nix/ are dev-only tooling; the submission build never runs Nix.
+    # Drop continue-on-error once this job has been green for a while.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Flake evaluates
+        run: nix flake check --no-build

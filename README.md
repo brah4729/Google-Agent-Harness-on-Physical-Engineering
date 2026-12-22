@@ -176,6 +176,10 @@ uvx ruff@0.17.6 check .
 uvx ruff@0.17.6 format --check .
 ```
 
+`ci.yml` runs the same static checks plus the offline test suite (everything
+except the two Ollama-dependent e2e scripts) and a hygiene job that fails if a
+real env file is ever tracked or the `.gitignore` exceptions regress.
+
 Start the server locally with:
 
 ```bash
