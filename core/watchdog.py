@@ -88,7 +88,6 @@ class Watchdog:
         out: list[tuple[int, str]] = []
         for milestone in (25, 50, 75):
             if percent >= milestone and milestone not in self.milestones_seen:
-                self.milestones_seen.add(milestone)
                 out.append(
                     (
                         milestone,
@@ -156,13 +155,10 @@ class Watchdog:
                         ),
                     )
                 )
-        # Cap these so they cannot crowd out the milestone alerts that follow
-        # (the write alerts are already above them, in priority order).
-        pairs.extend(bash_pairs[:3])
-
+        read_pairs: list[tuple[str, str]] = []
         for path, count in self.read_counts.items():
             if count >= 3:
-                pairs.append(
+                read_pairs.append(
                     (
                         f"read:{path}",
                         (
@@ -172,10 +168,23 @@ class Watchdog:
                     )
                 )
 
+        # Milestones rank above the failure/read noise: they are time-based and
+        # fire once, so a busy turn must not be able to swallow them.  Each
+        # category is capped so no single source can fill every slot.
         for milestone, text in self._milestone_alerts(elapsed):
             pairs.append((f"milestone:{milestone}", text))
+        pairs.extend(bash_pairs[:3])
+        pairs.extend(read_pairs[:2])
 
-        keys = {key for key, _ in pairs}
+        # Mark a milestone seen only once it survives the cap. Recording it
+        # while building `pairs` let the [:6] slice discard it permanently, so
+        # a busy turn could swallow the only 25 % reminder.
+        shown = pairs[:6]
+        for key, _ in shown:
+            if key.startswith("milestone:"):
+                self.milestones_seen.add(int(key.split(":", 1)[1]))
+
+        keys = {key for key, _ in shown}
         self.nudges += len(keys - self._seen_alerts)
         self._seen_alerts = keys
-        return [text for _, text in pairs[:6]]
+        return [text for _, text in shown]

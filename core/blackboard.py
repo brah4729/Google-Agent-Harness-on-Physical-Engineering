@@ -130,6 +130,18 @@ class Blackboard(BaseModel):
         self.deliverables[path] = status
         self.touch_file(path, status="deliverable", turn=turn)
 
+    def remove_deliverable(self, path: str) -> str | None:
+        """Forget a deliverable (and its ledger status); return the path if it existed.
+
+        A weak model can register a typo path, and ``_finish_deficits`` would
+        then report ``MISSING deliverable`` forever with no way to clear it.
+        """
+        removed = self.deliverables.pop(path, None)
+        record = self.files.get(path)
+        if record is not None and record.status == "deliverable":
+            self.files[path] = record.model_copy(update={"status": "written"})
+        return path if removed is not None else None
+
     def touch_file(
         self,
         path: str,

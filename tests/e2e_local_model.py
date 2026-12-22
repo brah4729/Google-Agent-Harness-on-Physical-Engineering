@@ -173,11 +173,16 @@ def main() -> int:
             "LOG_LEVEL": "info",
         }
     )
+    # Write serve output to a file, not an unread PIPE: once the 64 KB pipe
+    # buffer fills, serve.py blocks on write and this test waits forever for a
+    # `done` frame that can never be produced.
+    serve_log = Path(tempfile.gettempdir()) / "harness_e2e_local_serve.log"
+    log = serve_log.open("w", encoding="utf-8")
     process = subprocess.Popen(
         [sys.executable, str(ROOT / "serve.py")],
         cwd=ROOT,
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=log,
         stderr=subprocess.STDOUT,
         text=True,
     )
@@ -219,8 +224,8 @@ def main() -> int:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
-        if failed and process.stdout:
-            print("serve output:", process.stdout.read()[-3000:], flush=True)
+        if failed and serve_log.exists():
+            print("serve output:", serve_log.read_text(encoding="utf-8")[-3000:], flush=True)
 
 
 if __name__ == "__main__":
