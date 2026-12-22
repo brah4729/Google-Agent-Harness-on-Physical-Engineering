@@ -39,6 +39,9 @@ MODEL_NAME = os.environ["MODEL_NAME"]
 │   ├── PLE.md               # Official build/check workflow (authoritative)
 │   ├── COMPTETION.md        # Competition rules, thesis, and rubric targets
 │   ├── CONTEXT.md           # Handoff: implementation state and next steps
+│   ├── INFO.md              # Structure cross-check & submission gaps
+│   ├── TASK.md              # Remaining work before submission
+│   ├── LITELLM-TEST.md      # Live Gemini run through the local proxy
 │   └── COMPLTED.MD          # Completion log
 ├── LICENSE                  # Apache-2.0 or MIT
 ├── submission.yaml          # model_api + install/serve commands
