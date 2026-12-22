@@ -134,7 +134,10 @@ All default to the baseline (disabled):
 ## Configuration
 
 The evaluator injects `MODEL_BASE_URL`, `MODEL_API_KEY`, and `MODEL_NAME`; local
-runs can point them at any OpenAI-compatible endpoint. Safeguard knobs:
+runs can point them at any OpenAI-compatible endpoint. `.env.example` lists the
+full local surface with defaults and placeholders: copy it to `.env` (ignored by
+git) and load it with `uv run --env-file .env python serve.py` or
+`set -a; . ./.env; set +a`. Safeguard knobs:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -178,6 +181,15 @@ Start the server locally with:
 ```bash
 PORT=8765 MODEL_NAME=local-dev uv run python serve.py
 ```
+
+## Local LiteLLM proxy (Nix, dev only)
+
+For local dev runs without a sponsored proxy, the repo pins a LiteLLM proxy via
+`flake.nix` / `flake.lock` and configs under `nix/`. It serves the bare model
+name declared in `submission.yaml` while routing to a Google AI Studio or
+Vertex AI backend; keys stay outside the repo. See [`nix/README.md`](nix/README.md).
+This is dev-only tooling — the competition build container is Debian and the
+runtime bundle still installs only `requirements.txt`.
 
 ## Submission checks
 

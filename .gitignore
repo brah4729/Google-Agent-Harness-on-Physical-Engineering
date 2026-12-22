@@ -16,6 +16,10 @@ wheels/
 # Local secrets and run outputs
 .env
 .env.*
+!.env.example
+!.env.*.example
+nix/*.env
+!nix/*.env.example
 *.log
 trace_metrics.json
 blackboard.json

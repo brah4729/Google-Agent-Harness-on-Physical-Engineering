@@ -1,0 +1,24 @@
+# Local-dev LiteLLM proxy for the PLE harness (Vertex AI backend).
+# Uses Application Default Credentials or GOOGLE_APPLICATION_CREDENTIALS.
+# Model ids and project/location come from the environment; never commit keys.
+#
+# `router_settings` does not expand `os.environ/` references, so the judge
+# alias is written with @MODEL_NAME@ and rendered by nix/litellm-proxy.sh for
+# this run's LITELLM_MODEL_NAME. eval/run.py asks a MODEL_PROXY_URL judge for
+# `<model>-judge`; the alias serves it from the one deployment above.
+model_list:
+  - model_name: os.environ/LITELLM_MODEL_NAME
+    litellm_params:
+      model: os.environ/LITELLM_UPSTREAM_MODEL
+      vertex_project: os.environ/VERTEXAI_PROJECT
+      vertex_location: os.environ/VERTEXAI_LOCATION
+
+router_settings:
+  model_group_alias:
+    "@MODEL_NAME@-judge": "@MODEL_NAME@"
+
+litellm_settings:
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
