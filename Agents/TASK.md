@@ -1,134 +1,183 @@
-# task.md — Pre-Live-Run Hardening Queue
+# task.md — Remaining work for PLE submission
 
-**Baseline commit:** `1e7c548` (`prod`)  
-**Goal:** Close all remaining code and reproducibility gaps before running the 29-task dev baseline against a live `google-cloud/*` model proxy.
+**Status as of:** 2026-12-22
+**Deadline:** 2027-01-05 11:59 PM UTC (Kaggle Writeup + committed GitHub repo)
 
-**Status: ALL SIX TASKS DONE** on 2026-12-10. See `Agents/COMPLTED.MD` for the
-verification table and `Agents/CONTEXT.md` for the current implementation state.
+The pre-live-run hardening queue (Tasks 1–6) is **DONE** — see
+`Agents/COMPLTED.MD`. Current code state and cross-check results are in
+`Agents/INFO.md`; `Agents/PLE.md` is the authoritative workflow and
+`Agents/AGENTS.md` holds the architecture/guardrails.
+
+**Current state:** code, tests and local checks are green (5 local suites and
+`compileall` pass), `submission.yaml` validates, but `artifacts/` is missing,
+`model_api` is still a placeholder (`google-cloud/gemini-3.8-flash`), and no
+Kaggle writeup/figures exist.
 
 ---
 
 ## Hard Constraints (Do Not Violate)
 
-- **Do not edit `taskbridge.py`** (vendored verbatim from `google-research/ple`, excluded from `ruff`).
-- **Keep `build_system()` static.** Never inject blackboard, file ledger, nogood, or watchdog state into the system prompt; mutable state must stay in append-only `<harness_state>` blocks on tool results.
-- **Never log task content.** Only log non-content metadata (paths, sizes, blackboard keys, MCP server/tool names, hashed nogood keys).
-- **Never retry HTTP 400 errors** in `core/llm.py`.
-- **Keep runtime dependencies lean.** Do not add `matplotlib`, `pandas`, or plotting libraries to `pyproject.toml` or `requirements.txt` (target bundle < 250 MB, runtime RAM < 300 MB).
-- **No secrets or `.env` files.** Always read model config from `MODEL_*` / `OPENAI_*` environment variables.
-- **Work sequentially.** Complete one task, run its unit/e2e tests and `ruff`, then move to the next task.
+- **Do not edit `taskbridge.py`** (vendored verbatim from `google-research/ple`).
+- **Keep `build_system()` static.** Mutable state belongs only in append-only
+  `<harness_state>` tool-result blocks.
+- **Never log task content** (file contents, raw bash commands, or MCP argument
+  bodies). Log metadata only.
+- **Never retry HTTP 400** (`BadRequestError`) in `core/llm.py`.
+- **Never add heavy/plotting deps** (`matplotlib`, `pandas`, etc.) to
+  `pyproject.toml` or `requirements.txt`.
+- **Never commit `.env`, secrets, or hand-edited `artifacts/`.**
+- **Never read or use graders/reference files or `artifacts/` at run time**
+  (fair-play rules).
 
 ---
 
-## Task 1: Per-Model Sanitizer, Streaming & `reasoning_effort` (`core/llm.py`, `harness.py`)
+## Task 1: Choose the final sponsored model
 
 ### Changes
-1. **Per-model request sanitizer in `core/llm.py`:**
-   - Detect model family from `MODEL_NAME` / `MODEL_API` (case-insensitive).
-   - For `claude-opus-5-5` (and Claude models): strip `temperature`, `top_p`, `top_k`, and any `thinking` block containing `budget_tokens`. Default `max_tokens` to `32000` if unset. Preserve `"cache_control": {"type": "ephemeral"}` markers (max 4).
-   - For `gemini-4-argon` (and Gemini models): strip `thinkingBudget` (top-level or nested in `extra_body`). Cap `max_tokens` at `<= 65536`.
-   - Expose optional `REASONING_EFFORT` env var (e.g., `low`, `medium`, `high`, `max`); only include `reasoning_effort` in the request payload when explicitly configured.
-   - Ensure HTTP 400 (`openai.BadRequestError`) is never retried by `tenacity`.
-2. **Streaming & cancellation in `core/llm.py`:**
-   - Enable `stream=True` with `stream_options={"include_usage": True}` (gracefully handling OpenAI-compatible proxies/stand-ins that omit or ignore `stream_options`, or falling back cleanly if a non-streaming response is returned by a test double).
-   - Reassemble streamed text deltas, tool call deltas (by `index`, accumulating `id`, `function.name`, and `function.arguments`), finish reason, and token usage (`prompt_tokens`, `completion_tokens`, `cache_read_tokens`).
-   - Use generous read timeouts so multi-minute reasoning turns do not time out prematurely.
-   - Propagate `asyncio.CancelledError` immediately when a `cancel` frame arrives so the in-flight HTTP stream closes cleanly within the 10 s grace window.
-3. **Fresh `session.final_message` in `harness.py`:**
-   - Update `session.final_message` whenever a deliverable is written/registered or a checkpoint completes, so if a `cancel` frame arrives mid-task, `done` still includes an accurate summary of saved file paths and progress.
+1. Pick the final `model_api` in `submission.yaml` from the Google-sponsored
+   `google-cloud/<id>` roster and update the comment.
+   - Current upstream `docs/models.md` / `kit/models.py` list **11** models
+     (including `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`);
+     `Agents/PLE.md` and part of the Kaggle page still show **8**.
+   - `gemini-3.8-flash` is in both lists but is the weakest leaderboard model.
+     Among the 8-model list, `google-cloud/claude-opus-5-5` (0.483) or
+     `google-cloud/gemini-4-argon` (0.406) are stronger safe choices; Gemini 4
+     Neon/Carbon lead the leaderboard but are only in the 11-model docs.
+2. Confirm the model id is accepted by the kit.
 
 ### Acceptance Criteria
-- [x] Unit tests in `tests/smoke.py` verify Claude and Gemini payload sanitization, `max_tokens` capping, `REASONING_EFFORT` passthrough, and no-retry behavior on HTTP 400.
-- [x] Unit/e2e test verifies streamed tool-call reassembly and immediate cancellation cleanup.
-- [x] Existing `tests/e2e_fake_model.py`, `tests/e2e_mcp.py`, `tests/e2e_safeguards.py`, and `tests/e2e_checkpoint.py` all pass without regression.
+- [ ] `submission.yaml` `model_api` is the chosen `google-cloud/<id>`.
+- [ ] `uv run python -m kit validate ../Agent-Harness-on-Physical-Engineering-Googles`
+      passes.
+- [ ] No `.env`, hardcoded keys, or `model_base_url` remain in the committed entry.
 
 ---
 
-## Task 2: Auto-Run Qualitative Physics Gate on `blackboard set` (`harness.py`, `core/blackboard.py`, `core/qualitative_gate.py`)
+## Task 2: Generate committed dev-set `artifacts/`
 
 ### Changes
-1. When both `ENABLE_BLACKBOARD` and `ENABLE_QUAL_GATE` are enabled, automatically invoke `qualitative_gate` inside `blackboard action=set` whenever the parameter includes a numeric value and unit (or quantity string parseable by `pint`).
-2. On a unit/dimensional or order-of-magnitude bound failure:
-   - Increment `qualitative_gate_catches` in telemetry.
-   - Return exact `pint` diagnostic text in the tool result (soft warning/rejection per `AGENTS.md` — never write a hard nogood from qualitative gate warnings and never trigger an extra LLM call).
-3. Keep the standalone `check_value` tool intact when `ENABLE_QUAL_GATE=1` (including when `ENABLE_BLACKBOARD=0` for controlled ablations).
-
-### Acceptance Criteria
-- [x] Setting a physically bogus or dimensionally inconsistent value via `blackboard set` triggers the gate automatically, increments `qualitative_gate_catches`, and does not write a nogood.
-- [x] Valid values with units pass cleanly with zero extra LLM calls.
-- [x] Covered by unit tests in `tests/smoke.py`.
-
----
-
-## Task 3: Namespace/Prefix Indexing for Large MCP Catalogs (`harness.py`)
-
-### Changes
-1. Upgrade `mcp_list(server?, query?, limit?)` for large tool catalogs (hundreds of tools, > 500 KB):
-   - When `query` is omitted and `len(tools) > limit`, compute a compact prefix/namespace index (grouping tool names by prefix before `_`, `.`, `-`, or `/` with counts, e.g., `cad_ (42), excel_ (35), email_ (18)`).
-   - Return the total tool count, the top namespace groups with counts, up to `limit` sample tool names + short descriptions, and a hint telling the model to filter with `mcp_list(query="<prefix>")`.
-   - When `query` is provided, preserve existing behavior: case-insensitive match on name/description, capped at `limit` (max 10), returning `input_schema` only for matched tools.
-2. Never dump the full catalog or unredacted argument bodies into logs.
-
-### Acceptance Criteria
-- [x] Add a test (in `tests/smoke.py` or `tests/e2e_mcp.py`) with a synthetic 300-tool (> 500 KB) MCP catalog confirming:
-  - Queryless `mcp_list` stays compact (< 4 KB) and includes the namespace summary.
-  - Filtered `mcp_list(query=...)` returns exact matching tools with `input_schema`.
-
----
-
-## Task 4: Lock Transitive Dependencies (`requirements.txt`)
-
-### Changes
-1. Compile exact transitive pins from `pyproject.toml` for Linux/Python 3.12 compatibility:
+1. Obtain access to the selected model:
+   - Sponsored path: local Vertex AI proxy via `kit/model_proxy/start.sh`
+     (`VERTEXAI_PROJECT`, `MODEL_PROXY_URL`, `MODEL_PROXY_KEY`), or
+   - Local permitted path: self-hosted/open-weight model through a throwaway
+     `openai-compatible/<model>` entry; document the local model and judge in
+     the writeup. The committed `submission.yaml` must still use the chosen
+     `google-cloud/<id>` model.
+2. Run the dev set on all 29 public tasks with the **final harness**:
    ```bash
-   uv pip compile pyproject.toml --python-version 3.12 \
-     --python-platform x86_64-unknown-linux-gnu -o requirements.txt
+   uv run python eval/run.py ../Agent-Harness-on-Physical-Engineering-Googles
    ```
-   Verify no dev/plotting packages (ruff, matplotlib, pandas, etc.) leaked into
-   `requirements.txt`. Verify `submission.yaml` still parses cleanly and
-   installs from `{src}/requirements.txt`.
+   - Ensure all 29 task folders are present (missing tasks score 0).
+   - Never create or edit `artifacts/` by hand.
+   - If harness files change after the run, rerun the dev set so `manifest.json`
+     matches the committed harness.
+3. If the LLM judge setup fails, fix it and use `--regrade runs/<name>-<time>`
+   instead of repeating trials.
 
 ### Acceptance Criteria
-- [x] `requirements.txt` contains fully pinned transitive dependencies for `x86_64-unknown-linux-gnu` / Python 3.12.
-- [x] Clean install into `.venv312` succeeds and passes the full test suite.
+- [ ] `artifacts/` exists with one folder per dev task, `files/`,
+      `final_message.md`, and `artifacts/manifest.json` generated by
+      `eval/run.py`.
+- [ ] Deliverables are in the exact paths requested by each task.
+- [ ] No task is missing, and no file exceeds 95 MiB; total `artifacts/` is
+      ≤ 512 MiB and ≤ 10,000 files, with no symlinks or Git LFS.
+- [ ] `manifest.json` harness digest matches the final committed harness.
 
 ---
 
-## Task 5: Offline `TRACE_METRICS` Log Collector (`scripts/collect_metrics.py`)
+## Task 3: Validate and commit the entry
 
 ### Changes
-- Create `scripts/collect_metrics.py` using Python stdlib only (`argparse`, `csv`, `json`, `pathlib`, `re`).
-- Scan one or more kit/eval log files or directories recursively for `TRACE_METRICS` JSON lines.
-- Deduplicate/aggregate by `(task_id, run_id or filename)` and write:
-  - Summary JSON (`--json-out`)
-  - Flat CSV (`--csv-out`) containing all telemetry columns (`task_id`, `discipline`, `model_api`, `score`, `runtime_sec`, `tokens_in`, `tokens_out`, `cache_read_tokens`, `est_cost_usd`, `blackboard_prunes`, `atms_stale_invalidations`, `qualitative_gate_catches`, `nogood_blocks`, `checkpoints`, `checkpoint_tokens_saved`, `done_gate_bounces`, `finish_verified`, `failure_tag`).
-- Print a concise stdout summary (task count, mean runtime, total tokens, cache hit ratio, total est cost).
+1. Run the official artifact and container checks from the `google-research/ple`
+   workspace:
+   ```bash
+   uv run python -m kit artifacts ../Agent-Harness-on-Physical-Engineering-Googles
+   uv run python -m kit check ../Agent-Harness-on-Physical-Engineering-Googles --cancel-test --rebuild
+   ```
+2. Fix any failing stage (submission.yaml, files, build, model, listen, smoke,
+   mcp, cancel, artifacts) until the check reports `ready to submit`.
+3. Commit harness code and `artifacts/` together:
+   ```bash
+   git add -A && git commit -m "PLE harness submission: harness and dev artifacts"
+   ```
+4. Ensure the working tree is clean and the commit is the one that will be
+   referenced in the writeup. Optionally sync local `prod` with `origin/prod`;
+   keep work on `staging` unless the submission branch is intentionally changed.
 
 ### Acceptance Criteria
-- [x] `scripts/collect_metrics.py` passes `ruff check` and `ruff format --check`.
-- [x] Tested against sample `TRACE_METRICS` log output in `tests/smoke.py` (or a dedicated test).
+- [ ] `kit artifacts` accepts the committed `artifacts/` and harness.
+- [ ] Every `kit check` stage passes (`submission.yaml`, `files`, `build`,
+      `model`, `listen`, `smoke`, `mcp`, `cancel`, `artifacts`).
+- [ ] One commit contains the harness and the matching `artifacts/`; working
+      tree is clean.
+- [ ] Commit is pushed to the GitHub repository used for submission.
 
 ---
 
-## Task 6: Final Verification & Docs Update
+## Task 4: Kaggle Writeup and required figures
 
-### Local Verification Gate (All Must Pass)
-```bash
-uvx ruff@0.17.6 check .
-uvx ruff@0.17.6 format --check .
-.venv312/bin/python -m compileall -q core harness.py serve.py tests scripts
-.venv312/bin/python tests/smoke.py
-.venv312/bin/python tests/e2e_fake_model.py
-.venv312/bin/python tests/e2e_mcp.py
-.venv312/bin/python tests/e2e_safeguards.py
-.venv312/bin/python tests/e2e_checkpoint.py
-```
+### Changes
+1. Gather writeup evidence on the 29 dev tasks (document local model/judge if
+   used):
+   - baseline vs `+ Blackboard`, `+ Qualitative Gate`, `+ ATMS`,
+     `+ Nogoods & CBR` ablation results;
+   - cross-model comparison on at least two model families;
+   - score-vs-cost / compute-budget scaling sweep;
+   - explicit negative-results log.
+   Use `scripts/collect_metrics.py` to roll up `TRACE_METRICS` from kit/eval
+   logs.
+2. Create the required artifacts:
+   - **Figure 1:** architecture diagram;
+   - **Figure 2:** score-vs-cost plot marking plateau and remaining headroom;
+   - **Figure 3:** 29-task failure breakdown;
+   - Media Gallery cover image.
+3. Write the Kaggle Writeup (≤ 2,000 words) targeting the 5 Stage 1 criteria:
+   Insight & Failure Analysis (25), Engineering Reasoning (25), Cross-Model
+   Generalizability (15), Efficiency & Scaling (20), Clarity & Visuals (15).
+   - Put the headline finding, GitHub repo URL, and full 40-character commit
+     SHA (`git rev-parse HEAD`) at the top.
+   - State which local model/judge produced dev scores if not the official
+     judge.
 
-### Container Verification Gate (Run from google-research/ple on Linux + Docker)
-```bash
-uv run python -m kit check ../Agent-Harness-on-Physical-Engineering-Googles --cancel-test --rebuild
-```
+### Acceptance Criteria
+- [ ] All three required figures and the cover image are created.
+- [ ] Writeup is ≤ 2,000 words and covers all 5 rubric criteria.
+- [ ] Writeup includes repo URL and the exact 40-character commit SHA of the
+      submitted commit, plus local model/judge disclosure if applicable.
+- [ ] Negative results and at least one controlled ablation are documented.
 
-### Documentation Sync
-- Update `Agents/COMPLTED.MD` and `Agents/CONTEXT.md` with what changed, bundle size after locking `requirements.txt`, and verification results.
-- Do not commit `artifacts/` yet (generated later by `eval/run.py`).
+---
+
+## Task 5: Documentation cleanup (housekeeping)
+
+### Changes
+- Refresh stale docs identified in `Agents/INFO.md`:
+  - `Agents/CONTEXT.md` header/status and `prod` branch state (`7db0a4e`);
+  - `Agents/AGENTS.md` layout tree (`Agents/TASK.md`, all test files),
+    mandatory gate (separate the real-model tests from the 5-suite gate), and
+    `task.md` → `Agents/TASK.md`;
+  - `README.md` layout (`core/extract.py`, `scripts/collect_metrics.py`,
+    `tests/fake_model_server.py`, `tests/e2e_local_model.py`,
+    `tests/e2e_pdf_read.py`).
+- Remember: doc-only changes after the dev run are only a note, but changing
+  anything other than `README`, `LICENSE`, or `CHANGELOG` requires rerunning
+  the dev set and recommitting artifacts.
+
+### Acceptance Criteria
+- [ ] Docs match the actual repository layout and current competition state.
+- [ ] Any docs changed after the dev run do not invalidate
+      `artifacts/manifest.json` (or the dev set has been rerun and committed
+      again).
+
+---
+
+## Final Submission Checklist
+
+- [ ] Final `submission.yaml` uses the chosen `google-cloud/<id>` model.
+- [ ] `artifacts/` generated by `eval/run.py` from the final harness and
+      committed in the same commit.
+- [ ] `kit check` reports `ready to submit`; `kit artifacts` passes.
+- [ ] Repo pushed (public, or `ple-submission` GitHub App installed and made
+      public at competition close).
+- [ ] Kaggle Writeup submitted with 3 figures, cover image, repo URL, and
+      40-character commit SHA before 2027-01-05 11:59 PM UTC.
