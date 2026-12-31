@@ -1639,7 +1639,7 @@ async def _loop(
                     else "Continue the task, and finish with your summary."
                 ),
             )
-            continue    
+            continue
         nudges, head = 0, ""
         messages.append(turn)
         for call in turn["tool_calls"]:

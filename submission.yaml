@@ -9,3 +9,8 @@ install: >-
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
   LOG_LEVEL: "info"
+  ENABLE_BLACKBOARD: "1"
+  ENABLE_QUAL_GATE: "1"
+  ENABLE_ATMS: "1"
+  ENABLE_NOGOODS: "1"
+  ENABLE_CBR: "1"

@@ -1,6 +1,6 @@
 # task.md — Remaining work for PLE submission
 
-**Status as of:** 2026-12-22
+**Status as of:** 2026-12-30
 **Deadline:** 2027-01-05 11:59 PM UTC (Kaggle Writeup + committed GitHub repo)
 
 The pre-live-run hardening queue (Tasks 1–6) is **DONE** — see
@@ -8,10 +8,10 @@ The pre-live-run hardening queue (Tasks 1–6) is **DONE** — see
 `Agents/INFO.md`; `Agents/PLE.md` is the authoritative workflow and
 `Agents/AGENTS.md` holds the architecture/guardrails.
 
-**Current state:** code, tests and local checks are green (5 local suites and
-`compileall` pass), `submission.yaml` validates, but `artifacts/` is missing,
-`model_api` is still a placeholder (`google-cloud/gemini-3.8-flash`), and no
-Kaggle writeup/figures exist.
+**Current state:** code, tests, docs cleanup, and local checks are green;
+`submission.yaml` targets `google-cloud/gemma-4-26b` with all five symbolic
+layers enabled and validates with the official kit. Final dev `artifacts/` and
+the Kaggle writeup/figures are the remaining deliverables.
 
 ---
 
@@ -46,10 +46,10 @@ Kaggle writeup/figures exist.
 2. Confirm the model id is accepted by the kit.
 
 ### Acceptance Criteria
-- [ ] `submission.yaml` `model_api` is the chosen `google-cloud/<id>`.
-- [ ] `uv run python -m kit validate ../Agent-Harness-on-Physical-Engineering-Googles`
+- [x] `submission.yaml` `model_api` is the chosen `google-cloud/<id>`.
+- [x] `uv run python -m kit validate ../Agent-Harness-on-Physical-Engineering-Googles`
       passes.
-- [ ] No `.env`, hardcoded keys, or `model_base_url` remain in the committed entry.
+- [x] No `.env`, hardcoded keys, or `model_base_url` remain in the committed entry.
 
 ---
 
@@ -209,7 +209,7 @@ Kaggle writeup/figures exist.
   the dev set and recommitting artifacts.
 
 ### Acceptance Criteria
-- [ ] Docs match the actual repository layout and current competition state.
+- [x] Docs match the actual repository layout and current competition state.
 - [ ] Any docs changed after the dev run do not invalidate
       `artifacts/manifest.json` (or the dev set has been rerun and committed
       again).
