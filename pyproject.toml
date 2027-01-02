@@ -22,4 +22,6 @@ package = false
 line-length = 100
 target-version = "py312"
 # Vendored verbatim from google-research/ple; keep upstream formatting.
-exclude = ["taskbridge.py"]
+# artifacts/ is generated dev-run output (including task fixtures and model
+# deliverables), not harness source.
+exclude = ["taskbridge.py", "artifacts"]

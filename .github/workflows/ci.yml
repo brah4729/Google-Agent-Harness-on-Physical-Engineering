@@ -131,11 +131,13 @@ jobs:
       - name: No key-shaped strings in tracked files
         run: |
           set -euo pipefail
-          if git grep -nIE 'AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' -- .; then
-            echo "::error::key-shaped string found in tracked files"
+          # artifacts/ is generated dev-run output and can include task-provided
+          # fixtures (for example encrypted sample keys in wiki_dump.sql).
+          if git grep -nIE 'AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' -- . ':(exclude)artifacts'; then
+            echo "::error::key-shaped string found in tracked harness files"
             exit 1
           fi
-          echo "no key-shaped strings"
+          echo "no key-shaped strings in harness files"
 
       - name: submission.yaml is a valid manifest
         run: |
