@@ -1,0 +1,44 @@
+# Municipal Witness Test Package
+
+## Date: 07/14/2025
+
+This document outlines the witness-test scope and scheduling for the municipal arrays as of 07/14/2025, in anticipation of the 08/15/2025 League response.
+
+### Summary of Determinations
+
+| Array | Inverter Model | Status (CEL-2025-Q2) | Disposition |
+| :--- | :--- | :--- | :--- |
+| Cravenwood High | Solmery Power SM-215K-3P | Listed | Waiver eligible |
+| Darnwick Elementary | Arvexa PV-750 | Listed | Waiver eligible |
+| Holcott Library | Selvix SV-720 | **Not Listed** | **Witness Test Required** |
+| Lockmere Middle | Torvane Electric TE-180K | Listed | Waiver eligible |
+| Marden Falls WRF | Solmery Power SM-245K-3P | Listed | Waiver eligible |
+| Tresbay Community Center | Vexlar Energy VX-140C | Listed | Waiver eligible |
+
+### Witness Test Package: Holcott Library
+
+As the Selvix SV-720 inverter installed at Holcott Library is not carried on the current Certified Equipment List (CEL-2025-Q2), a witness test is required.
+
+**1. Tests to be performed:**
+*   **Anti-Islanding Function:** IEEE 1547.1 verification of inverter trip during simulated islanding conditions.
+*   **Voltage and Frequency Ride-Through:** Verification of compliance with Category II ride-through settings per Alleniom DIS-01.
+*   **Protective Relay Settings:** Confirmation of coordination with the utility feeder per the approved coordination study.
+
+**2. Basis:**
+*   Non-compliance with equipment certification standards (CEL-2025-Q2).
+
+**3. Roles and Responsibilities:**
+*   **Performing:** Alleniom Field Services (Test lead: M. Halbrook, P.E.).
+*   **Witnessing:** Alleniom Standards Engineering.
+
+**4. Pre-requisites:**
+*   Finalization of RTU and POI-side telemetry provisioning.
+*   Successful end-to-end signal verification with the System Operations Center (SOC).
+*   Signed approval of test plan by Standards Engineering.
+
+### Actions Taken
+
+*   Logged scheduling item in case tracking for Holcott Library.
+*   Recorded batch determination on the case.
+*   The Holcott Library case remains open until the witness test is successfully completed and the scheduling item is closed.
+*   All other cases in this batch are marked for waiver processing based on CEL-2025-Q2 carriage.

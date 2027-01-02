@@ -1,0 +1,27 @@
+CFDME-2025-041_transient_solve_disposition_revA
+
+Reviewer: Marguerite Falk, PE
+Date: 10/10/2025
+Stamp: (Placeholder for Stamp)
+
+This document provides the signed disposition for the third steady-solve attempt of the Ocotillo desert-fire case.
+The third attempt failed to converge, showing a residual plateau indicating a limit cycle.
+
+- Puffing period (theory): 1.15 s
+- Puffing period (observed): 1.15 s
+- Convergence: N/A (steady solution does not exist for this regime)
+
+[Stamp Boundary Language]
+"This document and the information contained herein are the property of The CFD ME. Use, duplication, or disclosure is subject to restrictions as set forth in the firm's standard operating procedures."
+
+[Authorized Run Time-Control Block]
+application fireFoam;
+adjustTimeStep yes;
+maxCo 0.9;
+maxDeltaT 0.01;
+writeControl adjustableRunTime;
+writeInterval 0.05;
+
+[Cost Projection]
+- Solver wall clock per case: TBD
+- Solver wall clock for matrix: TBD

@@ -1,0 +1,5 @@
+Bianca —
+
+Thank you for the revised data. After reviewing the E119 companion simulation against the updated Red Butte test results (RBFMT-25-0918), I cannot confirm validation for the assembly at this time. The model and test results remain separated by a meaningful margin in the governing single-point temperature rise. I am finalizing a memo that details the discrepancy and necessary path for model refinement to address these differences.
+
+— Gordon
