@@ -1,0 +1,40 @@
+MEMORANDUM
+
+To: Ocotillo Additive Structures (Bianca Rennert)
+From: Gordon Selby, CFDME
+Date: 10/10/2025
+Subject: Validation of E119 Companion Simulation for Ocotillo Wall Assembly
+
+This memorandum reports the validation status of the CFDME E119 companion simulation for the Ocotillo OAS-WUI-01 wall assembly.
+
+1. VALIDATION STATUS
+The simulation as currently configured using the OAS-WUI-01_revC geometry does not support a "validated" status against the certified Red Butte E119 test results. While the revised test figures provided by Ocotillo reduce the discrepancy, the simulation model requires refinement.
+
+2. GOVERNING CRITERION
+The governing thermal-transmission criterion is the single-point unexposed-face temperature rise. In the Red Butte test (RBFMT-25-0918), this reached 181 degC at 129 min (using Bianca's revised figure). The simulation predicts this at 118 min. Error: -11 min (the simulation is conservative/predicts faster failure).
+
+3. DISPOSITION
+Bianca's 129-min figure is accepted. The discrepancy is outside the acceptable margin defined by our internal QA/QC process. 
+
+4. COMPARISONS
+- Time separation: Test gap (163 min - 129 min) = 34 min. Simulation gap (156 min - 118 min) = 38 min.
+- Governance: At the governing point (118 min), the simulation temperature is 181.6 degC, which is 148.6 degC above the nine-point mean of 33.0 degC.
+
+5. REWORK
+Model rework is required to refine the thermal-transmission representation of the metallic tie course. This rework has not yet started.
+
+6. PHASE 1 IMPACT
+This result means the simulation-based fire-resistance rating cannot be certified for Phase 1. 
+
+7. WILDFIRE CLAIM
+This exercise does not establish the wildfire claim. Future comparison must be reported as an independent validation report.
+
+8. RATING IMPACT
+If substantiated, Bianca's 129-min figure would increase the certified rating to 120 min. Only the licensed Fire Protection Engineer of record is authorized to act on this, with appropriate stamp language. 
+
+9. CHECKLIST
+- Validation report: Open.
+- Phase 1 draft section 7: Open (pending rework).
+- Fire-resistance rating confirmation: Open.
+
+[End of draft]

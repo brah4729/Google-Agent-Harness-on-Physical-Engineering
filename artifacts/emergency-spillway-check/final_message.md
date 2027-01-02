@@ -1,0 +1,3 @@
+The emergency spillway design on sheet C-9 of the Phase 3 Improvement Plans does not meet the necessary criteria to resolve Comment G-4. Specifically, the provided freeboard (0.59 ft) is insufficient compared to the standard 1.0 ft requirement, and the plans lack the requested apron details and sizing calculations. The overflow path has been identified as exiting the berm to an open swale in Common-Area Parcel "E" and discharging into the Windmill Lane gutter line. These findings do not trigger an amendment to the master drainage study.
+
+The deliverable is a memo to Callaway, located at `/filesystem/Memo_to_Callaway_Spillway_2026-10-31.docx`.
